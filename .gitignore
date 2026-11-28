@@ -20,6 +20,10 @@ analysis/*
 !/logs/preprocess/.gitkeep
 !/logs/hindcast/
 !/logs/hindcast/.gitkeep
+# Track ops drivers under logs/hindcast (not runtime .log/.out/.env)
+!/logs/hindcast/*.sh
+!/logs/hindcast/*.sbatch
+!/logs/hindcast/*.md
 # LO_user runtime / local artefacts
 LOG/
 **/LOG/
