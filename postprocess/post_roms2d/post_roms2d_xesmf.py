@@ -32,6 +32,10 @@ WAVE_REMAP = {
     "Lwave": "mean_wave_len",
     "Lwavep": "peak_wave_len",
     "Pwave_top": "peak_wave_period",
+    # Manual rev01 section 2.2: SWAN TM01 is coupled via TMBOT and received
+    # by ROMS as Pwave_bot, so Pwave_bot here is the mean wave period, not
+    # the original bottom wave period.
+    "Pwave_bot": "sea_surface_wave_mean_period",
     "HsPT01": "wind_sea_swht",
     "TpPT01": "wind_sea_perd",
     "DrPT01": "wind_sea_dir",
@@ -161,6 +165,16 @@ def process_ocean2d_xesmf(infile: str, outfile: str, include_waves: bool = True)
                     dims=("TSTEP", "LAY", "ROW", "COL"),
                     name=out_name,
                 )
+
+    if "sea_surface_wave_mean_period" in out_vars:
+        out_vars["sea_surface_wave_mean_period"].attrs.update(
+            dict(
+                standard_name="sea_surface_wave_mean_period",
+                long_name="Mean wave period",
+                units="s",
+                var_desc="from Pwave_bot (SWAN TM01 via TMBOT coupling)",
+            )
+        )
 
     ds_out = xr.Dataset(out_vars)
 
