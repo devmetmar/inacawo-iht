@@ -37,9 +37,9 @@ OUT_ROOT="$CAWO_POST/ocean2d"
 POSTPROC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "${POSTPROC_DIR}/log"
 
-# ROMS his numbers to process
-# 1 occurs only on f19950101; others (4,7,10,...) appear on all days
-HIS_LIST="1 4 7 10 13 16 19 22 25"
+# ROMS his numbers to process (hourly, matching CLS ocean2d_with_tm01)
+# 1 occurs only on f19950101; 2..25 cover 13:00 UTC .. +1d 12:00 UTC (24 files/day)
+HIS_LIST=$(seq 1 25)
 ########################################
 
 TASK_ID=${SLURM_ARRAY_TASK_ID}

@@ -101,11 +101,21 @@ for INFILE in "${IN_DAY_DIR}"/wrfhtr_d01_*; do
 
     python - << EOF
 from post_wrf2d_xesmf import process_wrf2d_xesmf
+from datetime import datetime, timedelta
+import os
 
 infile = "${INFILE}"
 outfile = "${OUTFILE}"
 
-process_wrf2d_xesmf(infile, outfile)
+bn = os.path.basename(infile)  # wrfhtr_d01_YYYY-MM-DD_HH:MM:SS
+stamp = bn.replace("wrfhtr_d01_", "")
+t = datetime.strptime(stamp, "%Y-%m-%d_%H:%M:%S")
+
+tprev = t - timedelta(hours=3)
+prev_name = f"wrfhtr_d01_{tprev.strftime('%Y-%m-%d_%H:%M:%S')}"
+prev_infile = os.path.join(os.path.dirname(infile), prev_name)
+
+process_wrf2d_xesmf(infile, outfile, prev_infile)
 EOF
 
     STATUS=$?

@@ -33,6 +33,7 @@ def decode_wrftime(rt):
 def process_wrf2d_xesmf(
     infile,
     outfile,
+    prev_infile,
     # CAWO_LL025 target grid (same as 3D script)
     lon_min=90.0,
     lon_max=145.0,
@@ -51,7 +52,7 @@ def process_wrf2d_xesmf(
         V_NORTHWARD_10M(VX10)
         GUST_SPEED_10M (GSPD10)
         MLCAPE         (MLCAPE)
-        ACCUM_PCP_TOT  (PCPTOTAL_CUM)
+        ACCUM_PCP_TOT  (PCPTOTAL_CUM[t] - PCPTOTAL_CUM[t-3h])
         MEAN_SEALEV_PRS(SLPRS)
         VISIBILITY     (VISIBILITY)
         TOTFLSHRT_PHR   (TOTFLSHRT_PHR)
@@ -120,7 +121,6 @@ def process_wrf2d_xesmf(
         "VX10": "V_NORTHWARD_10M",
         "GSPD10": "GUST_SPEED_10M",
         "MLCAPE": "MLCAPE",
-        "PCPTOTAL_CUM": "ACCUM_PCP_TOT",
         "SLPRS": "MEAN_SEALEV_PRS",
         "VISIBILITY": "VISIBILITY_IN_AIR",
         "TOTFLSHRT_PHR": "TOTFLSHRT_PHR",
@@ -156,6 +156,30 @@ def process_wrf2d_xesmf(
                 dims=("TSTEP", "LAY", "ROW", "COL"),
                 name=ioapi_var,
             )
+
+    # ------------------------------------------------------------------
+    # Precipitation (3-hour accumulated, matching CLS wrf2d):
+    #   ACCUM_PCP_TOT(t) = PCPTOTAL_CUM(t) - PCPTOTAL_CUM(t-3h)
+    # ------------------------------------------------------------------
+    ds_prev = xr.open_dataset(prev_infile)
+
+    if "PCPTOTAL_CUM" not in ds or "PCPTOTAL_CUM" not in ds_prev:
+        raise RuntimeError("PCPTOTAL_CUM missing in current or previous WRF file")
+
+    cur_native = ds["PCPTOTAL_CUM"].isel(Time=0).values
+    prev_native = ds_prev["PCPTOTAL_CUM"].isel(Time=0).values
+
+    cur = regridder(cur_native)
+    prev = regridder(prev_native)
+
+    acc3h_2d = (cur - prev).astype("float64")
+    acc3h_4d = acc3h_2d[np.newaxis, np.newaxis, ...]
+
+    out_vars["ACCUM_PCP_TOT"] = xr.DataArray(
+        acc3h_4d,
+        dims=("TSTEP", "LAY", "ROW", "COL"),
+        name="ACCUM_PCP_TOT",
+    )
 
     # Convert VISIBILITY from km (WRF native) to m
     if "VISIBILITY_IN_AIR" in out_vars:
@@ -296,9 +320,9 @@ def process_wrf2d_xesmf(
         dict(
             long_name="ACCUM_PCP_TOT",
             standard_name="precipitation_amount",
-            units="kg m-2",
+            units="mm",
             _FillValue=np.float32(-9.999e36),
-            var_desc="accumulated total (conv + non-conv) PCP (all types)",
+            var_desc="total precipitation accumulated over the previous 3 hours (PCPTOTAL_CUM[t]-PCPTOTAL_CUM[t-3h])",
         ),
     )
     set_var_attrs(

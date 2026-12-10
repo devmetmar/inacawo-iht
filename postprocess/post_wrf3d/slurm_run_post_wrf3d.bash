@@ -95,7 +95,7 @@ for INFILE in "${IN_DAY_DIR}"/wrfplev_d01_*; do
         continue
     fi
 
-    OUTFILE="${OUT_DAY_DIR}/post3d_${TIMEPART}.nc"
+    OUTFILE="${OUT_DAY_DIR}/inacawo_hindcast_wrf3d_${TIMEPART}.nc"
 
     echo "Processing $INFILE -> $OUTFILE"
 

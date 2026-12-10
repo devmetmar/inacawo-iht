@@ -39,11 +39,9 @@ WAVE_REMAP = {
     "HsPT01": "wind_sea_swht",
     "TpPT01": "wind_sea_perd",
     "DrPT01": "wind_sea_dir",
-    "WlPT01": "wind_sea_wlen",
     "HsPT02": "prim_swell_swht",
     "TpPT02": "prim_swell_perd",
     "DrPT02": "prim_swell_dir",
-    "WlPT02": "prim_swell_wlen",
 }
 
 
@@ -166,16 +164,6 @@ def process_ocean2d_xesmf(infile: str, outfile: str, include_waves: bool = True)
                     name=out_name,
                 )
 
-    if "sea_surface_wave_mean_period" in out_vars:
-        out_vars["sea_surface_wave_mean_period"].attrs.update(
-            dict(
-                standard_name="sea_surface_wave_mean_period",
-                long_name="Mean wave period",
-                units="s",
-                var_desc="from Pwave_bot (SWAN TM01 via TMBOT coupling)",
-            )
-        )
-
     ds_out = xr.Dataset(out_vars)
 
     # Coordinates
@@ -202,6 +190,93 @@ def process_ocean2d_xesmf(infile: str, outfile: str, include_waves: bool = True)
     ds_out["ROW"].attrs = dict(axis="Y", long_name="latitude", standard_name="projection_y_coordinate", units="degrees_north", grid_mapping="geographic")
     ds_out["COL"].attrs = dict(axis="X", long_name="longitude", standard_name="projection_x_coordinate", units="degrees_east", grid_mapping="geographic")
     ds_out["LAY"].attrs = dict(axis="Z", standard_name="depth_below_geoid", units="m")
+
+    # Wave & ocean surface CF metadata (aligned with CLS ocean2d_with_tm01)
+    _wave_attrs = {
+        "sig_wave_height": dict(
+            standard_name="sea_surface_wave_significant_height",
+            long_name="Significant wave height",
+            units="m",
+        ),
+        "mean_wave_dir": dict(
+            standard_name="sea_surface_wave_from_direction",
+            long_name="Mean wave direction",
+            units="degrees",
+        ),
+        "peak_wave_dir": dict(
+            standard_name="sea_surface_wave_from_direction",
+            long_name="Peak wave direction",
+            units="degrees",
+        ),
+        "mean_wave_len": dict(
+            long_name="Mean wave length",
+            units="m",
+        ),
+        "peak_wave_len": dict(
+            long_name="Peak wave length",
+            units="m",
+        ),
+        "peak_wave_period": dict(
+            standard_name="sea_surface_wave_period_at_variance_spectral_density_maximum",
+            long_name="Peak wave period",
+            units="s",
+        ),
+        "sea_surface_wave_mean_period": dict(
+            standard_name="sea_surface_wave_mean_period",
+            long_name="Mean wave period",
+            units="s",
+        ),
+        "wind_sea_swht": dict(long_name="Wind sea significant wave height", units="m"),
+        "wind_sea_perd": dict(long_name="Wind sea peak period", units="s"),
+        "wind_sea_dir": dict(long_name="Wind sea direction", units="degrees"),
+        "prim_swell_swht": dict(long_name="Primary swell significant wave height", units="m"),
+        "prim_swell_perd": dict(long_name="Primary swell peak period", units="s"),
+        "prim_swell_dir": dict(long_name="Primary swell direction", units="degrees"),
+    }
+
+    NON_WAVE_ATTRS = {
+        "temp_sur": dict(
+            standard_name="sea_surface_temperature",
+            long_name="Sea surface potential temperature",
+            units="degC",
+            var_desc="surface temperature from ROMS",
+        ),
+        "salt_sur": dict(
+            standard_name="sea_surface_salinity",
+            long_name="Sea surface salinity",
+            units="1",
+            var_desc="surface salinity from ROMS",
+        ),
+        "u_sur_eastward": dict(
+            standard_name="eastward_sea_water_velocity",
+            long_name="Surface eastward sea water velocity",
+            units="m s-1",
+            var_desc="surface eastward velocity from ROMS",
+        ),
+        "v_sur_northward": dict(
+            standard_name="northward_sea_water_velocity",
+            long_name="Surface northward sea water velocity",
+            units="m s-1",
+            var_desc="surface northward velocity from ROMS",
+        ),
+        "zeta": dict(
+            standard_name="sea_surface_height_above_mean_sea_level",
+            long_name="Sea surface height",
+            units="m",
+            var_desc="sea surface height from ROMS",
+        ),
+    }
+
+    _rev_wave_map = {v: k for k, v in WAVE_REMAP.items()}
+    for _v, _a in _wave_attrs.items():
+        if _v in ds_out:
+            ds_out[_v].attrs.update(_a)
+            _src = _rev_wave_map.get(_v)
+            if _src:
+                ds_out[_v].attrs.setdefault("var_desc", f"from {_src}")
+    for _v, _a in NON_WAVE_ATTRS.items():
+        if _v in ds_out:
+            ds_out[_v].attrs.update(_a)
 
     # Add FillValue to data vars only
     for v in ds_out.data_vars:

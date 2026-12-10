@@ -271,9 +271,9 @@ echo "[postprocess] CAWO_OUTPUT=${CAWO_OUTPUT}"
 echo "[postprocess] CAWO_POST=${CAWO_POST}"
 [[ "${DRY_RUN}" -eq 1 ]] && echo "[postprocess] DRY-RUN"
 if [[ "${WAIT_JOBS}" -eq 1 ]]; then
-  echo "[postprocess] wait=ON (sequential Slurm monitor → SST log; use --no-wait to detach)"
+  echo "[postprocess] wait=ON (all product stages submitted together, then waited in parallel; use --no-wait to detach)"
 else
-  echo "[postprocess] wait=OFF (submit only)"
+  echo "[postprocess] wait=OFF (submit only; product stages still submitted together)"
 fi
 _iht_log_slurm_partition "[postprocess]"
 
@@ -492,8 +492,13 @@ _script_for_step() {
   esac
 }
 
-# Concurrent array tasks (match legacy %9)
+# Concurrent array tasks (match legacy %9).
+# Product stages (roms2d/roms3d/wrf2d/wrf3d) are always submitted together so
+# they run in parallel. With wait=ON we wait for all after every stage is
+# submitted (not serially per product).
 _ARRAY_CONCUR=9
+_SUBMITTED_STEP_JIDS=()
+_SUBMITTED_STEP_LABELS=()
 
 for step in "${_STEPS[@]}"; do
   script="$(_script_for_step "${step}")"
@@ -501,8 +506,29 @@ for step in "${_STEPS[@]}"; do
     echo "ERROR: missing script for ${step}: ${script}" >&2
     exit 1
   fi
+  # Force submit-only here; collective wait is below when WAIT_JOBS=1.
+  _prev_wait="${WAIT_JOBS}"
+  WAIT_JOBS=0
   _sbatch_step "${step}" "${script}" --array="0-${_ARRAY_MAX}%${_ARRAY_CONCUR}"
+  WAIT_JOBS="${_prev_wait}"
+  _SUBMITTED_STEP_JIDS+=("${_LAST_SBATCH_JID}")
+  _SUBMITTED_STEP_LABELS+=("${step}")
 done
+
+if [[ "${WAIT_JOBS}" -eq 1 ]]; then
+  echo "[postprocess] waiting for ${#_SUBMITTED_STEP_JIDS[@]} product job(s) in parallel: ${_SUBMITTED_STEP_LABELS[*]}"
+  _fail=0
+  for i in "${!_SUBMITTED_STEP_JIDS[@]}"; do
+    jid="${_SUBMITTED_STEP_JIDS[$i]}"
+    label="${_SUBMITTED_STEP_LABELS[$i]}"
+    _JOB_LABELS["${jid}"]="${label}"
+    if ! _wait_one_job "${jid}"; then
+      echo "ERROR: product stage ${label} job ${jid} failed" >&2
+      _fail=1
+    fi
+  done
+  [[ "${_fail}" -eq 0 ]] || exit 1
+fi
 
 _iht_print_timing_summary
 echo "[postprocess] done ${START} → ${END} steps=${_STEPS[*]}"
