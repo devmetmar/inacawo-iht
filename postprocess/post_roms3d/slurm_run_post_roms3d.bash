@@ -7,6 +7,7 @@
 #SBATCH --mem=240G
 #SBATCH --time=03:00:00
 #SBATCH --partition=HDCAST
+#SBATCH --nodelist=mdc[372-557]  # HPC racks 5-6 (iswr4+iswr5)
 #SBATCH --output=log/post_roms3d_%A_%a.out
 #SBATCH --error=log/post_roms3d_%A_%a.err
 

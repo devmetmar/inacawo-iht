@@ -7,6 +7,7 @@
 #SBATCH --mem=32G
 #SBATCH --time=02:00:00
 #SBATCH --partition=HDCAST
+#SBATCH --nodelist=mdc[372-557]  # HPC racks 5-6 (iswr4+iswr5)
 #SBATCH --output=log/post2d_%A_%a.out
 
 
