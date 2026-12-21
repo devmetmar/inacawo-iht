@@ -11,6 +11,7 @@ Download and build all forcing needed for a hindcast day. Code lives here under
 ./run_preprocess.bash --start YYYYMMDD --end YYYYMMDD --stage download
 ./run_preprocess.bash --start YYYYMMDD --end YYYYMMDD --stage download --model era5-pl
 ./run_preprocess.bash --start YYYYMMDD --end YYYYMMDD --stage download --overwrite
+./run_preprocess.bash --start YYYYMMDD --end YYYYMMDD --stage download --jobs 4
 ./run_preprocess.bash --start 20210404 --end 20210410 --stage download --offline
 ./run_preprocess.bash --start YYYYMMDD --end YYYYMMDD --stage wps
 ./run_preprocess.bash --start YYYYMMDD --end YYYYMMDD --stage swan
@@ -47,7 +48,13 @@ uses `afterok` dependencies).
 
 **Downloads — skip by default:** if expected outputs for `--start`..`--end` already
 exist and validate (NetCDF via `ncdump -h`; GRIB via `wgrib2`/`grib_ls` or GRIB
-magic bytes), that step is skipped. Pass `--overwrite` to force re-download.
+magic bytes), that file or day is skipped. A missing or invalid part is fetched
+again. Pass `--overwrite` to replace valid existing files.
+Within one download step, days run concurrently (`--jobs N`, default 4, or
+`IHT_DOWNLOAD_JOBS`). `--jobs 1` restores serial day downloads. Download data
+types also run concurrently by default: `era5-sfc`, `era5-pl`, `era5-waves`,
+and `glorys` start together. WPS, SWAN, and ROMS stages stay serial and still
+wait until the download steps finish.
 Each step logs elapsed time; a timing summary (per-step + TOTAL) is printed at the end.
 
 ### Offline / shared forcing (TC Seroja)
