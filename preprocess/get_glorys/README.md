@@ -26,3 +26,5 @@ python get_glorys_reanalysis.py YYYYMMDD YYYYMMDD
 
 Consumed later by `get_roms_icbc/` (ocnGcawo / ocnA0 forcing). Prefer env-based
 credentials over hardcoding usernames in scripts.
+Default skips a day when the NetCDF already validates with `ncdump -h`.
+`--overwrite` replaces it. `--jobs N` downloads N days at a time (default 4).
