@@ -28,3 +28,5 @@ python get_era5_waves.py YYYYMMDD YYYYMMDD
 ```
 
 Dates are inclusive. Surface+PL products feed `wps_run/`; waves feed `get_swan_bry/`.
+Default skips a day when both GRIB parts are valid. `--overwrite` replaces them.
+`--jobs N` downloads N days at a time (default 4).
