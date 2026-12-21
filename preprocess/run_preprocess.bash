@@ -67,6 +67,8 @@ Options:
   --glorys-product NAME     reanalysis (default) | interim
   --overwrite               Re-download even if outputs already exist and validate
                             (incompatible with --offline)
+  --jobs N                  Concurrent download days (default: 4, or IHT_DOWNLOAD_JOBS).
+                            Use --jobs 1 for the old serial download.
   --offline                 Download steps only: symlink from shared offline root
                             into $CAWO_INPUT; never call CDS/CMEMS. Fail if the
                             shared tree is incomplete. Cap: ≤7 requested
@@ -92,6 +94,9 @@ Download behaviour:
   Default: skip a download step when all expected outputs for the effective
   --start..--end already exist and validate (NetCDF via ncdump -h; GRIB via
   wgrib2/grib_ls or GRIB magic bytes). Pass --overwrite to force re-download.
+  Within one download step, days run concurrently (default 4 workers).
+  Download data types also run concurrently by default: era5-sfc, era5-pl,
+  era5-waves, and glorys start together. WPS/SWAN/ROMS stages stay serial.
   --offline: link from --offline-root (no network); training case is TC Seroja
   --start 20210404 --end 20210410 (end+1 → products through 20210411).
 
@@ -126,6 +131,7 @@ DAY1=0
 EXACT_DATES=0
 GLORYS_PRODUCT="reanalysis"
 OVERWRITE=0
+DOWNLOAD_JOBS="${IHT_DOWNLOAD_JOBS:-4}"
 OFFLINE=0
 OFFLINE_ROOT=""
 DRY_RUN=0
@@ -144,6 +150,7 @@ while [[ $# -gt 0 ]]; do
     --exact-dates) EXACT_DATES=1; shift ;;
     --glorys-product) GLORYS_PRODUCT="${2:-}"; shift 2 ;;
     --overwrite) OVERWRITE=1; shift ;;
+    --jobs) DOWNLOAD_JOBS="${2:-}"; shift 2 ;;
     --offline) OFFLINE=1; shift ;;
     --offline-root) OFFLINE_ROOT="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -184,6 +191,11 @@ case "${GLORYS_PRODUCT}" in
     exit 2
     ;;
 esac
+
+if [[ ! "${DOWNLOAD_JOBS}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERROR: --jobs must be an integer >= 1 (got ${DOWNLOAD_JOBS})" >&2
+  exit 2
+fi
 
 # ---------------------------------------------------------------------------
 # Env bootstrap (skip heavy path dump noise)
@@ -240,6 +252,11 @@ _iht_stop_tail() {
 
 _iht_kill_children() {
   _iht_stop_tail
+  local dlpid
+  for dlpid in "${_DOWNLOAD_STEP_PIDS[@]:-}"; do
+    [[ -z "${dlpid}" ]] && continue
+    kill -TERM -"${dlpid}" 2>/dev/null || kill -TERM "${dlpid}" 2>/dev/null || true
+  done
   # Stop local foreground/background child (python downloads, etc.)
   if [[ -n "${_CHILD_PID:-}" ]] && kill -0 "${_CHILD_PID}" 2>/dev/null; then
     kill -TERM -"${_CHILD_PID}" 2>/dev/null || kill -TERM "${_CHILD_PID}" 2>/dev/null || true
@@ -495,6 +512,7 @@ if [[ "${EXACT_DATES}" -eq 0 ]] && _iht_steps_need_end_plus_one; then
 fi
 
 export IHT_OVERWRITE="${OVERWRITE}"
+export IHT_DOWNLOAD_JOBS="${DOWNLOAD_JOBS}"
 
 # ---------------------------------------------------------------------------
 # Slurm partition: HDCAST if user's account is allowed, else DEV1
@@ -528,6 +546,10 @@ if [[ "${OVERWRITE}" -eq 1 ]]; then
 else
   echo "[preprocess] overwrite=OFF (skip valid existing download outputs)"
 fi
+echo "[preprocess] download_jobs=${DOWNLOAD_JOBS}"
+if _iht_plan_has_download_step; then
+  echo "[preprocess] download_steps=concurrent"
+fi
 if [[ "${OFFLINE}" -eq 1 ]]; then
   echo "[preprocess] offline=ON (symlink from ${OFFLINE_ROOT}; no CDS/CMEMS)"
 else
@@ -540,6 +562,8 @@ _iht_log_slurm_partition "[preprocess]"
 # ---------------------------------------------------------------------------
 _STEP_TIMES=()   # "label|seconds|status"
 _RUN_T0="$(date +%s)"
+_TIMING_FILE="$(mktemp "${TMPDIR:-/tmp}/iht_preprocess_timing.XXXXXX")"
+_DOWNLOAD_STEP_PIDS=()
 
 _iht_fmt_elapsed() {
   local s="${1:-0}"
@@ -757,6 +781,9 @@ _iht_offline_link_download_step() {
 _iht_record_time() {
   local label="$1" secs="$2" status="$3"
   _STEP_TIMES+=("${label}|${secs}|${status}")
+  if [[ -n "${_TIMING_FILE:-}" ]]; then
+    printf '%s|%s|%s\n' "${label}" "${secs}" "${status}" >> "${_TIMING_FILE}"
+  fi
   echo "[time] ${label}: $(_iht_fmt_elapsed "${secs}") (${status})" >&2
 }
 
@@ -764,11 +791,19 @@ _iht_print_timing_summary() {
   local total=$(( $(date +%s) - _RUN_T0 ))
   local entry label secs status
   echo "[preprocess] timing summary:"
-  for entry in "${_STEP_TIMES[@]:-}"; do
-    [[ -z "${entry}" ]] && continue
-    IFS='|' read -r label secs status <<< "${entry}"
-    printf '  %-28s  %10s  %s\n' "${label}" "$(_iht_fmt_elapsed "${secs}")" "${status}"
-  done
+  if [[ -n "${_TIMING_FILE:-}" && -f "${_TIMING_FILE}" ]]; then
+    while IFS= read -r entry; do
+      [[ -z "${entry}" ]] && continue
+      IFS='|' read -r label secs status <<< "${entry}"
+      printf '  %-28s  %10s  %s\n' "${label}" "$(_iht_fmt_elapsed "${secs}")" "${status}"
+    done < "${_TIMING_FILE}"
+  else
+    for entry in "${_STEP_TIMES[@]:-}"; do
+      [[ -z "${entry}" ]] && continue
+      IFS='|' read -r label secs status <<< "${entry}"
+      printf '  %-28s  %10s  %s\n' "${label}" "$(_iht_fmt_elapsed "${secs}")" "${status}"
+    done
+  fi
   echo "  ----------------------------------------"
   printf '  %-28s  %10s\n' "TOTAL" "$(_iht_fmt_elapsed "${total}")"
 }
@@ -1168,17 +1203,17 @@ _run_step() {
     era5-sfc)
       _run_local "era5-sfc" \
         python "${_PRE_ROOT}/get_era5/get_era5_surface_automate.py" \
-        "${IHT_START_DATE}" "${IHT_END_DATE}"
+        "${IHT_START_DATE}" "${IHT_END_DATE}" --jobs "${DOWNLOAD_JOBS}"
       ;;
     era5-pl)
       _run_local "era5-pl" \
         python "${_PRE_ROOT}/get_era5/get_era5_pl_automate.py" \
-        "${IHT_START_DATE}" "${IHT_END_DATE}"
+        "${IHT_START_DATE}" "${IHT_END_DATE}" --jobs "${DOWNLOAD_JOBS}"
       ;;
     era5-waves)
       _run_local "era5-waves" \
         python "${_PRE_ROOT}/get_era5/get_era5_waves.py" \
-        "${IHT_START_DATE}" "${IHT_END_DATE}"
+        "${IHT_START_DATE}" "${IHT_END_DATE}" --jobs "${DOWNLOAD_JOBS}"
       ;;
     glorys)
       local gpy="${_PRE_ROOT}/get_glorys/get_glorys_reanalysis.py"
@@ -1186,7 +1221,7 @@ _run_step() {
         gpy="${_PRE_ROOT}/get_glorys/get_glorys_reanalysis_interim.py"
       fi
       _run_local "glorys (${GLORYS_PRODUCT})" \
-        python "${gpy}" "${IHT_START_DATE}" "${IHT_END_DATE}"
+        python "${gpy}" "${IHT_START_DATE}" "${IHT_END_DATE}" --jobs "${DOWNLOAD_JOBS}"
       ;;
     ungrib)
       # Per-day Slurm array (days independent). Concurrency capped at 16.
@@ -1277,7 +1312,40 @@ _run_step() {
   esac
 }
 
+_download_steps=()
+_other_steps=()
 for step in "${_STEPS[@]}"; do
+  if _iht_is_download_step "${step}"; then
+    _download_steps+=("${step}")
+  else
+    _other_steps+=("${step}")
+  fi
+done
+
+if [[ "${#_download_steps[@]}" -gt 0 ]]; then
+  echo "[preprocess] launching download steps concurrently: ${_download_steps[*]}"
+  if [[ "${#_download_steps[@]}" -eq 1 ]]; then
+    _run_step "${_download_steps[0]}"
+  else
+    for step in "${_download_steps[@]}"; do
+      set -m
+      _run_step "${step}" &
+      _DOWNLOAD_STEP_PIDS+=("$!")
+      set +m
+    done
+    _download_fail=0
+    for pid in "${_DOWNLOAD_STEP_PIDS[@]}"; do
+      wait "${pid}" || _download_fail=1
+    done
+    _DOWNLOAD_STEP_PIDS=()
+    if [[ "${_download_fail}" -ne 0 ]]; then
+      echo "ERROR: one or more download steps failed" >&2
+      exit 1
+    fi
+  fi
+fi
+
+for step in "${_other_steps[@]}"; do
   _run_step "${step}"
 done
 
