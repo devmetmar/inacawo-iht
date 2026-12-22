@@ -1,0 +1,27 @@
+Copyright (c) 2026 Badan Meteorologi, Klimatologi, dan Geofisika (BMKG)
+
+PROPRIETARY LICENSE
+
+This software, documentation, configuration, and related materials
+(the "Work") are the exclusive property of Badan Meteorologi,
+Klimatologi, dan Geofisika (BMKG), Republic of Indonesia.
+
+All rights reserved. The Work is proprietary and is not licensed as
+open source.
+
+Unauthorized copying, modification, distribution, public display,
+sublicensing, or use of the Work, in whole or in part, is prohibited
+except as expressly authorized in writing by BMKG, or as required for
+authorized BMKG staff and contractors to operate InaCAWO systems.
+
+No patent, trademark, or other intellectual-property license is
+granted by implication or otherwise.
+
+Third-party components bundled or referenced by the Work (including
+but not limited to COAWST, WRF, ROMS, SWAN, LiveOcean, and conda
+packages) remain the property of their respective owners and are
+governed by their own licenses.
+
+For permission requests, contact BMKG.
+
+SPDX-License-Identifier: LicenseRef-BMKG-Proprietary

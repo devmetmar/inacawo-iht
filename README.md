@@ -365,3 +365,8 @@ year VERIFIED from logs alone.
 - Prefer `get_roms_icbc/` SLURM scripts as the supported entrypoints; `LO_user/forcing/` holds the forcing implementations they call or mirror.
 - Do not hardcode usernames; paths go through `env` / `setup_env.bash`.
 - Static WRF/WPS/SWAN assets are **not** in this repo — set via `env` overrides.
+
+## License
+
+Copyright © 2026 Badan Meteorologi, Klimatologi, dan Geofisika (BMKG).
+Proprietary. All rights reserved. See [LICENSE](LICENSE).
