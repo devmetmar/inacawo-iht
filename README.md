@@ -124,6 +124,84 @@ inacawo-iht/
 
 Each major subdirectory has its own `README.md` with scripts, env vars, and usage.
 
+## How a hindcast day works
+
+The CAWO hindcast is a **daily 12Z→12Z** COAWST coupling of WRF (atmosphere),
+ROMS (ocean), and SWAN (waves). One calendar day is one run directory
+`fYYYYMMDD` under `$CAWO_HINDCAST_BASE/cawo_hindcast_run`. The model writes
+history and restarts into `$CAWO_OUTPUT`; postprocess regrids those histories
+into `$CAWO_POST`.
+
+Because the integration window straddles midnight UTC, **forcing must exist
+for `end+1`**. Preprocess auto-pads that extra day: a 2016 hindcast
+(`20160101`–`20161231`) therefore needs ERA5/GLORYS through **`20170101`**
+(367 days on a leap year). Consecutive years **warm-start** from the previous
+day’s restart triad (WRF `wrfrst`, SWAN rst, ROMS rst with `NRREC=-1`). Do
+**not** pass `--day1` on a continuing year.
+
+Three layers of software sit around the binary:
+
+1. **Preprocess** — download ERA5 (surface, pressure-level, waves) and
+   GLORYS, then build WPS/`real` atmosphere, SWAN TPAR boundaries, and ROMS
+   `ocnG` climatology + boundary files via LiveOcean.
+2. **Hindcast** — create `fYYYYMMDD`, fill namelists, copy inputs, submit
+   `coawstM` (88×96 ranks: ATM 6048 / WAV 672 / OCN 1728).
+3. **Postprocess** — regrid ROMS/SWAN/WRF history to the CAWO lat–lon
+   products (`ocean2d`, `ocean3d`, `wrf2d`, `wrf3d`). CLS-aligned cadence is
+   **ocean2d 24 files/day** and **ocean3d / wrf2d / wrf3d 8 files/day**.
+
+Catalogued years, job IDs, and “created vs verified vs accepted” live in the
+companion tracker `$HOME/inacawo-hindcast-progress` — this repo only
+**runs** the pipeline.
+
+```mermaid
+flowchart TB
+  subgraph inputs["External inputs"]
+    ERA5["ERA5 CDS<br/>sfc / pl / waves"]
+    GLORYS["CMEMS GLORYS"]
+    STATIC["Shared static<br/>WPS / WRF / grids / SWAN"]
+  end
+
+  subgraph prep["1. Preprocess  ($CAWO_INPUT)"]
+    DL["run_preprocess --stage download"]
+    WPS["--stage wps  → met_em + real"]
+    SWAN["--stage swan → TPAR 340"]
+    ROMS["--stage roms → ocnG clm+bry"]
+    ERA5 --> DL
+    GLORYS --> DL
+    DL --> WPS
+    DL --> SWAN
+    DL --> ROMS
+    STATIC --> WPS
+    STATIC --> SWAN
+  end
+
+  subgraph model["2. Hindcast  (fYYYYMMDD)"]
+    SETUP["run_hindcast setup<br/>folders / namelist / copy"]
+    MPI["coawstM  WRF–ROMS–SWAN"]
+    RST["Restart triad<br/>wrfrst + SWAN rst + ROMS rst"]
+    HIS["History<br/>wrfout / ocean_his / swan"]
+    WPS --> SETUP
+    SWAN --> SETUP
+    ROMS --> SETUP
+    SETUP --> MPI
+    RST -.->|"NRREC=-1 next day"| SETUP
+    MPI --> RST
+    MPI --> HIS
+  end
+
+  subgraph post["3. Postprocess  ($CAWO_POST)"]
+    O2["ocean2d  24/day"]
+    O3["ocean3d  8/day"]
+    W2["wrf2d  8/day"]
+    W3["wrf3d  8/day"]
+    HIS --> O2
+    HIS --> O3
+    HIS --> W2
+    HIS --> W3
+  end
+```
+
 ## Workflow
 
 Always:
@@ -133,14 +211,17 @@ source $HOME/inacawo-iht/setup_env.bash
 cd $WORK_BASE
 ```
 
-Use `hindcast` for all stages (download, LO forcing, postprocess).
+Use the `hindcast` conda env for download, LiveOcean forcing, and postprocess.
+Compile `coawstM` with the Intel `COAWST_ENV` toolchain, not conda MPI.
 
 **Slurm partition:** IHT accounts use `--partition DEV1` (or
 `IHT_SLURM_PARTITION=DEV1`). Preprocess, hindcast, postprocess, and
 `build_coawst.bash` select `HDCAST` only when the Slurm account is in that
 partition’s `AllowAccounts`; otherwise they select `DEV1` (so jobs do not sit
 in `PENDING (PartitionConfig)`). Omit `--partition` only if your account is
-allowed on `HDCAST`.
+allowed on `HDCAST`. On DEV1, keep the restgen fabric (`FI_PROVIDER=mlx`,
+no `FI_MLX_TLS`). HDCAST production uses the HDCAST nodelist when the
+account is allowed.
 
 ### 1. Preprocess
 
@@ -160,6 +241,12 @@ cd preprocess
 ./run_preprocess.bash --start YYYYMMDD --end YYYYMMDD --stage roms --day1
 ```
 
+`--stage download` pulls ERA5 surface, pressure-level, and waves plus GLORYS
+and **skips days that already have valid files**. `--jobs` runs those pulls
+concurrently. WPS/SWAN/ROMS stages must wait until the corresponding download
+is complete; they do not invent missing CDS/CMEMS days. `--day1` on ROMS
+builds the initial-condition path for the first day of a **cold start** only.
+
 LiveOcean paths come from `preprocess/LO_user/get_lo_info.py` (and `get_roms_icbc/utils/get_lo_info.py` for the local utils import).
 
 ### 2. Run setup + model
@@ -172,9 +259,16 @@ Preferred entrypoint (dates via CLI; see `hindcast_run/README.md`):
 ./run_hindcast.bash --start YYYYMMDD --end YYYYMMDD
 ```
 
-`--day1` applies day1 templates + ramp binary to the **first** day of the
-range; later days use no-ramp + default templates. Quiet logs under
+`--day1` applies day1 templates + ramp-tides binary to the **first** day of the
+range; later days use no-ramp + default templates. A continuing year (for
+example 2016 after a complete `f20151231`) omits `--day1` so every day uses
+the no-ramp binary and prior-day restarts. Quiet logs under
 `$WORK_BASE/logs/hindcast/`.
+
+Before submit, the entrypoint checks `$ROMS_FORCING/f*/ocnG/ocean_{clm,bry}.nc`
+for each day **and** day+1. Each Slurm job watches the log for
+`ROMS/TOMS: DONE` and `wrf: SUCCESS COMPLETE WRF`, then tears down `mpiexec`
+so the allocation does not sit until walltime.
 
 ### 3. Postprocess
 
@@ -189,6 +283,73 @@ Preferred entrypoint (dates via CLI; see `postprocess/README.md`):
 
 Quiet logs under `$WORK_BASE/logs/postprocess/`. Shared archive tutorial:
 `postprocess/tutorials/tutorial_postprocessed_hindcast.ipynb`.
+
+CLS-aligned production writes:
+
+| Product | Typical files per `fYYYYMMDD` |
+|---------|-------------------------------|
+| `ocean2d` | 24 (hourly surface) |
+| `ocean3d` | 8 (3-hourly) |
+| `wrf2d` | 8 |
+| `wrf3d` | 8 |
+
+A year is **not** complete until those counts exist for every internal day
+and a tracker inventory has recorded them. Missing days (for example the
+2015 January gap) are filled with a dedicated rerun, not by pretending the
+year orchestrator covered them.
+
+## Year-scale production (DEV1 two-month batches)
+
+A full year is too long for one Slurm job. Production uses the same
+CLS-aligned orchestrator as 2015: **six two-month batches** chained with
+`afterok`, warm-started from the last day of the previous year.
+
+For 2016 (leap year) the operators under `logs/hindcast/` are:
+
+| Script | Role |
+|--------|------|
+| `run_2016_era5_download.sh` | ERA5 sfc / pl / waves for 20160101–20170101 |
+| `run_2016_glorys_download.sh` | GLORYS for the same pad |
+| `run_2016_stage.sh` | After downloads: WPS, SWAN, ROMS; prints `2016_FORCING_OK` |
+| `run_2016_submit.sh` | After that gate: six `sbatch` jobs |
+
+Long downloads and staging run in tmux session `hindcast` so they survive
+detached SSH. Staging does **not** copy CLS ERA5 for 2016 (the shared CLS
+tree stops at 20160101). Submit refuses to start until `2016_FORCING_OK`
+appears and `/scratch` has at least 40 TiB free.
+
+```mermaid
+flowchart LR
+  subgraph tmux["tmux session hindcast"]
+    E["ERA5 download"]
+    G["GLORYS download"]
+    S["stage WPS + SWAN + ROMS"]
+    E --> S
+    G --> S
+  end
+
+  OK["2016_FORCING_OK"]
+  S --> OK
+
+  subgraph slurm["DEV1 afterok chain  (no --day1)"]
+    JF["jan_feb_2016<br/>20160101–20160229<br/>PRIOR 20151231"]
+    MA["mar_apr_2016<br/>PRIOR 20160229"]
+    MJ["may_jun_2016"]
+    JA["jul_aug_2016"]
+    SO["sep_oct_2016"]
+    ND["nov_dec_2016"]
+    JF --> MA --> MJ --> JA --> SO --> ND
+  end
+
+  WS["Warm-start triad<br/>f20151231"]
+  OK --> JF
+  WS --> JF
+```
+
+Same pattern applies to later years: wait for complete padded forcing, then
+chain two-month jobs from the previous 31 December (or 29 February after a
+leap `jan_feb`). Track progress in `inacawo-hindcast-progress`; do not mark a
+year VERIFIED from logs alone.
 
 ## LiveOcean (preprocess only)
 
