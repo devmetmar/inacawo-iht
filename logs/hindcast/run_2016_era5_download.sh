@@ -43,10 +43,11 @@ avail_t=$(df -B1 /scratch | awk 'NR==2 {printf "%d", $4/1024/1024/1024/1024}')
 echo "[df_gate] /scratch avail_TiB=${avail_t} min=40"
 [[ "${avail_t}" -ge 40 ]] || die "/scratch avail ${avail_t} TiB < 40 TiB"
 
+# Only the remaining PL gap (20160811). Skip logic will not overwrite valid parts.
 stdbuf -oL -eL bash "${WORK_BASE}/preprocess/run_preprocess.bash" \
-  --start 20160102 --end 20161231 \
-  --stage era5-pl,era5-waves \
-  --jobs 4 \
+  --start 20160811 --end 20160811 \
+  --stage era5-pl \
+  --jobs 1 \
   --wait \
   -v
 
