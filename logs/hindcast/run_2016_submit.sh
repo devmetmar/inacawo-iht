@@ -1,4 +1,6 @@
 #!/bin/bash
+# SUPERSEDED by run_2016_chunk_pipeline.sh (four 3-month chunks).
+# Do not wait for year-level 2016_FORCING_OK; that delays Q1 hindcast.
 # Wait for 2016_FORCING_OK, then submit six chained DEV1 CLS-aligned jobs.
 # Warm start from 20151231. Leap year: jan_feb ends 20160229.
 set -euo pipefail
@@ -18,6 +20,9 @@ die() {
   echo "ERROR: [$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" >&2
   exit 1
 }
+
+# shellcheck disable=SC1091
+source "${WORK_BASE}/logs/hindcast/year_scratch_gate.bash"
 
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] waiting for 2016_FORCING_OK"
 echo "stage_log=${STAGE_LOG}"
@@ -40,9 +45,7 @@ while true; do
 done
 
 [[ -f "${SBATCH}" ]] || die "missing ${SBATCH}"
-avail_t=$(df -B1 /scratch | awk 'NR==2 {printf "%d", $4/1024/1024/1024/1024}')
-echo "[df_gate] /scratch avail_TiB=${avail_t} min=40"
-[[ "${avail_t}" -ge 40 ]] || die "/scratch avail ${avail_t} TiB < 40 TiB"
+year_scratch_gate "$(year_days_inclusive 20160101 20161231)"
 
 JOB1=$(sbatch --parsable \
   --job-name=jan_feb_2016 \

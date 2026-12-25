@@ -25,12 +25,11 @@ die() {
   exit 1
 }
 
+# shellcheck disable=SC1091
+source "${WORK_BASE}/logs/hindcast/year_scratch_gate.bash"
+
 df_gate() {
-  local avail_t min_t
-  min_t="${MIN_SCRATCH_TIB:-40}"
-  avail_t=$(df -B1 /scratch | awk 'NR==2 {printf "%d", $4/1024/1024/1024/1024}')
-  echo "[df_gate] /scratch avail_TiB=${avail_t} min=${min_t}"
-  [[ "${avail_t}" -ge "${min_t}" ]] || die "/scratch avail ${avail_t} TiB < ${min_t} TiB"
+  year_scratch_gate "$(year_days_inclusive 20160101 20161231)"
 }
 
 assert_ft2_path() {
