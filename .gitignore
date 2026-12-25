@@ -23,6 +23,7 @@ analysis/*
 # Track ops drivers under logs/hindcast (not runtime .log/.out/.env)
 !/logs/hindcast/*.sh
 !/logs/hindcast/*.sbatch
+!/logs/hindcast/*.bash
 !/logs/hindcast/*.md
 # LO_user runtime / local artefacts
 LOG/
