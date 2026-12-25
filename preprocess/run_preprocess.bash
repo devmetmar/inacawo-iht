@@ -881,8 +881,11 @@ _sbatch() {
   export_list+=",IHT_START_DATE_ISO=${IHT_START_DATE_ISO},IHT_END_DATE_ISO=${IHT_END_DATE_ISO}"
   export_list+=",IHT_START_DATE_DOT=${IHT_START_DATE_DOT},IHT_END_DATE_DOT=${IHT_END_DATE_DOT}"
 
-  local cmd=(sbatch --chdir="${script_dir}" --partition="${IHT_SLURM_PARTITION}" \
-    --export="${export_list}" "${extra[@]}" "${script}")
+  local cmd=(sbatch --chdir="${script_dir}" --partition="${IHT_SLURM_PARTITION}")
+  if [[ "${IHT_SBATCH_EXCLUSIVE:-0}" == "1" ]]; then
+    cmd+=(--exclusive)
+  fi
+  cmd+=(--export="${export_list}" "${extra[@]}" "${script}")
   echo "[sbatch] ${cmd[*]}"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     # Unique dry-run ids so associative maps do not collide across steps
