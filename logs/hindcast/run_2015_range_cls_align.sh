@@ -18,6 +18,9 @@ RERUN_START="${RERUN_START:?RERUN_START required (YYYYMMDD)}"
 RERUN_END="${RERUN_END:?RERUN_END required (YYYYMMDD)}"
 REPOST_START="${REPOST_START:-}"
 REPOST_END="${REPOST_END:-}"
+# 1 = kick post and exit (daily chain). Next hindcast day can afterok this job
+# while post still writes. Default 0 waits+verifies like the 2015 range jobs.
+IHT_SKIP_FINAL_WAIT="${IHT_SKIP_FINAL_WAIT:-0}"
 
 WORK_BASE="${HOME}/inacawo-iht"
 LOG_DIR="${WORK_BASE}/logs/hindcast"
@@ -37,10 +40,19 @@ die() {
   exit 1
 }
 
+# shellcheck disable=SC1091
+source "${WORK_BASE}/logs/hindcast/year_scratch_gate.bash"
+
 df_gate() {
-  local avail_t min_t
+  local avail_t min_t from rem
   min_t="${MIN_SCRATCH_TIB:-40}"
   avail_t=$(df -B1 /scratch | awk 'NR==2 {printf "%d", $4/1024/1024/1024/1024}')
+  if [[ "${RUN_LABEL:-}" == *2016* ]]; then
+    from="${YEAR_GATE_FROM:-${RERUN_START}}"
+    rem="$(year_days_inclusive "${from}" 20161231)"
+    year_scratch_gate "${rem}"
+    return
+  fi
   echo "[df_gate] /scratch avail_TiB=${avail_t} min=${min_t}"
   [[ "${avail_t}" -ge "${min_t}" ]] || die "/scratch avail ${avail_t} TiB < ${min_t} TiB"
 }
@@ -113,23 +125,24 @@ PY
 
 kick_postprocess() {
   local start="$1"
-  local end="$2"
+  local end="$2" rc
   local tag="${start}"
   [[ "${start}" == "${end}" ]] || tag="${start}_${end}"
   local plog="${LOG_DIR}/post_kick_${RUN_LABEL}_${tag}_${STAMP}.log"
-  banner "POSTPROCESS kick ${start}..${end} (--stage all --no-wait, detached)"
+  # Submit arrays in-process. Do not background: the orchestrator Slurm job
+  # exiting would SIGKILL the kick before sbatch (empty post_kick log).
+  banner "POSTPROCESS kick ${start}..${end} (--stage all --no-wait)"
   echo "post_kick_log=${plog}"
-  (
-    set +e
-    stdbuf -oL -eL bash "${WORK_BASE}/postprocess/run_postprocess.bash" \
-      --start "${start}" --end "${end}" \
-      --stage all \
-      --no-wait \
-      -v
-    echo "POST_KICK_RC=$? ${start}..${end}"
-  ) >>"${plog}" 2>&1 &
-  POST_KICK_PIDS+=("$!")
-  echo "POST_KICK_PID=$! range=${start}..${end}"
+  set +e
+  stdbuf -oL -eL bash "${WORK_BASE}/postprocess/run_postprocess.bash" \
+    --start "${start}" --end "${end}" \
+    --stage all \
+    --no-wait \
+    -v >>"${plog}" 2>&1
+  rc=$?
+  set -e
+  echo "POST_KICK_RC=${rc} ${start}..${end}"
+  [[ "${rc}" -eq 0 ]] || die "postprocess sbatch failed rc=${rc} log=${plog}"
 }
 
 day_post_complete() {
@@ -374,10 +387,17 @@ while [[ "${day}" -le "${RERUN_END}" ]]; do
   his_fully_tm01 "${day}" || die "day ${day} history not fully TM01 after submit"
   echo "complete_tm01 ${day}"
   kick_postprocess "${day}" "${day}"
-  df_gate
+  YEAR_GATE_FROM="${day}" df_gate
   day=$(date -d "${day} +1 day" +%Y%m%d)
 done
 echo "STAGE_SUBMIT_OK"
+
+if [[ "${IHT_SKIP_FINAL_WAIT}" == "1" ]]; then
+  echo "STAGE_POSTPROCESS_KICKED (IHT_SKIP_FINAL_WAIT=1; not waiting for post)"
+  echo "${RUN_LABEL^^}_DAY_${RERUN_START}_SUBMIT_OK"
+  banner "${RUN_LABEL} day ${RERUN_START} submit+post-kick finished"
+  exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # Stage 3: wait for all kicked postprocess arrays to finish writing products
