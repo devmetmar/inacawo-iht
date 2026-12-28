@@ -84,50 +84,68 @@ while [[ $(date -d "$current_date" +%s) -le $(date -d "$end_date" +%s) ]]; do
     exit 1
   fi
 
-  jobid=$(sbatch "${_SBATCH_EXTRA[@]}" slurm_run_cawo_3way_hdcst.bash | awk '{print $4}')
-  log_file="${run_dir}/log_run_${jobid}.out"
-  echo "Job submitted: $jobid"
-  echo "[submit_days] slurm log → ${log_file}"
-  _record_job "$jobid"
-
   if [[ "${WAIT_JOBS}" -eq 0 ]]; then
+    jobid=$(sbatch "${_SBATCH_EXTRA[@]}" slurm_run_cawo_3way_hdcst.bash | awk '{print $4}')
+    echo "Job submitted: $jobid"
+    echo "[submit_days] slurm log → ${run_dir}/log_run_${jobid}.out"
+    _record_job "$jobid"
     current_date=$(date -d "$current_date + 1 day" +%Y-%m-%d)
     continue
   fi
-  # Wait until DONE appears in the log, then end the job immediately.
-  # (Do not wait for Slurm EXIT first — MPI often hangs in finalize after success.)
-  status=0
-  while [[ $status -eq 0 ]]; do
-    sleep 10
-    if [[ -f $log_file ]]; then
-      status=$(grep -c "ROMS/TOMS: DONE" "$log_file" 2>/dev/null || true)
-    fi
-    # Bail if job vanished without DONE (failed / cancelled)
-    if ! squeue -j "$jobid" -h 2>/dev/null | grep -q .; then
+
+  # Retry the same calendar day. One MPI SIGKILL must not abort the year.
+  retries="${IHT_HDCST_RETRIES:-5}"
+  attempt=0
+  day_ok=0
+  while [[ "${attempt}" -lt "${retries}" ]]; do
+    attempt=$((attempt + 1))
+    jobid=$(sbatch "${_SBATCH_EXTRA[@]}" slurm_run_cawo_3way_hdcst.bash | awk '{print $4}')
+    [[ -n "${jobid}" ]] || { echo "ERROR: sbatch returned empty job id" >&2; sleep 30; continue; }
+    log_file="${run_dir}/log_run_${jobid}.out"
+    echo "Job submitted: $jobid (attempt ${attempt}/${retries})"
+    echo "[submit_days] slurm log → ${log_file}"
+    _record_job "$jobid"
+
+    status=0
+    while [[ $status -eq 0 ]]; do
+      sleep 10
       if [[ -f $log_file ]]; then
         status=$(grep -c "ROMS/TOMS: DONE" "$log_file" 2>/dev/null || true)
       fi
-      if [[ $status -eq 0 ]]; then
-        echo "ERROR: job $jobid left queue without ROMS/TOMS: DONE" >&2
+      if ! squeue -j "$jobid" -h 2>/dev/null | grep -q .; then
         if [[ -f $log_file ]]; then
-          tail -40 "$log_file" >&2 || true
+          status=$(grep -c "ROMS/TOMS: DONE" "$log_file" 2>/dev/null || true)
         fi
-        exit 1
+        break
       fi
+    done
+
+    if [[ $status -gt 0 ]]; then
+      if squeue -j "$jobid" -h 2>/dev/null | grep -q .; then
+        echo "DONE detected for $folder_date — scancel job $jobid now (avoid finalize hang)"
+        scancel "$jobid" 2>/dev/null || true
+      else
+        echo "DONE detected for $folder_date; job $jobid already left queue"
+      fi
+      while squeue -j "$jobid" -h 2>/dev/null | grep -q .; do
+        sleep 5
+      done
+      echo "Job $jobid finished."
+      day_ok=1
       break
     fi
-  done
 
-  if squeue -j "$jobid" -h 2>/dev/null | grep -q .; then
-    echo "DONE detected for $folder_date — scancel job $jobid now (avoid finalize hang)"
+    echo "WARN: job $jobid left queue without ROMS/TOMS: DONE (attempt ${attempt}/${retries})" >&2
+    if [[ -f $log_file ]]; then
+      tail -20 "$log_file" >&2 || true
+    fi
     scancel "$jobid" 2>/dev/null || true
-  else
-    echo "DONE detected for $folder_date; job $jobid already left queue"
-  fi
-  while squeue -j "$jobid" -h 2>/dev/null | grep -q .; do
-    sleep 5
+    sleep 30
   done
-  echo "Job $jobid finished."
+  if [[ "${day_ok}" -ne 1 ]]; then
+    echo "ERROR: $folder_date failed after ${retries} HDCST attempts" >&2
+    exit 1
+  fi
 
   current_date=$(date -d "$current_date + 1 day" +%Y-%m-%d)
 done

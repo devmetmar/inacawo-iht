@@ -243,20 +243,26 @@ _iht_realpath_log() {
 }
 
 _iht_stop_tail() {
-  if [[ -n "${_TAIL_PID:-}" ]]; then
-    kill "${_TAIL_PID}" 2>/dev/null || true
-    wait "${_TAIL_PID}" 2>/dev/null || true
-    _TAIL_PID=""
+  local tpid="${_TAIL_PID:-}"
+  _TAIL_PID=""
+  if [[ -n "${tpid}" ]]; then
+    kill "${tpid}" 2>/dev/null || true
+    # set -u: never call wait with an empty/unset pid
+    set +u
+    wait "${tpid}" 2>/dev/null || true
+    set -u
   fi
 }
 
 _iht_kill_children() {
   _iht_stop_tail
   local dlpid
-  for dlpid in "${_DOWNLOAD_STEP_PIDS[@]:-}"; do
-    [[ -z "${dlpid}" ]] && continue
-    kill -TERM -"${dlpid}" 2>/dev/null || kill -TERM "${dlpid}" 2>/dev/null || true
-  done
+  if [[ "${#_DOWNLOAD_STEP_PIDS[@]}" -gt 0 ]]; then
+    for dlpid in "${_DOWNLOAD_STEP_PIDS[@]}"; do
+      [[ -z "${dlpid}" ]] && continue
+      kill -TERM -"${dlpid}" 2>/dev/null || kill -TERM "${dlpid}" 2>/dev/null || true
+    done
+  fi
   # Stop local foreground/background child (python downloads, etc.)
   if [[ -n "${_CHILD_PID:-}" ]] && kill -0 "${_CHILD_PID}" 2>/dev/null; then
     kill -TERM -"${_CHILD_PID}" 2>/dev/null || kill -TERM "${_CHILD_PID}" 2>/dev/null || true
@@ -277,7 +283,10 @@ _iht_kill_children() {
 
 _iht_scancel_jobs() {
   local jid
-  for jid in "${_SBATCH_JOBS[@]:-}"; do
+  if [[ "${#_SBATCH_JOBS[@]}" -eq 0 ]]; then
+    return 0
+  fi
+  for jid in "${_SBATCH_JOBS[@]}"; do
     [[ -z "${jid}" || "${jid}" == "DRYRUN_JOBID" ]] && continue
     scancel "${jid}" 2>/dev/null || true
   done
@@ -295,6 +304,9 @@ _iht_on_interrupt() {
 
 _iht_on_exit() {
   local rc=$?
+  # bash + set -u: internal wait of process-substitution (tee) uses $pid
+  # and errors "pid: unbound variable" after a successful run.
+  set +u
   # Avoid double-kill noise on clean exit
   if [[ "${rc}" -ne 130 ]]; then
     echo "[preprocess] finished rc=${rc} at $(date -Is)"
@@ -302,6 +314,9 @@ _iht_on_exit() {
       echo "[preprocess] log → ${IHT_PREPROCESS_LOG}"
     fi
   fi
+  # EXIT trap must not replace the original status with the last echo rc.
+  trap - EXIT
+  exit "${rc}"
 }
 
 if [[ "${NO_LOG}" -eq 0 ]]; then
@@ -877,9 +892,12 @@ _sbatch() {
   label="${_SBATCH_STEP_LABEL:-$(basename "${script}")}"
   _LAST_SBATCH_JID=""
 
+  # stdbuf sets LD_PRELOAD=libstdbuf.so; do not leak it into MPI Slurm jobs.
+  unset LD_PRELOAD || true
   local export_list="ALL,IHT_START_DATE=${IHT_START_DATE},IHT_END_DATE=${IHT_END_DATE}"
   export_list+=",IHT_START_DATE_ISO=${IHT_START_DATE_ISO},IHT_END_DATE_ISO=${IHT_END_DATE_ISO}"
   export_list+=",IHT_START_DATE_DOT=${IHT_START_DATE_DOT},IHT_END_DATE_DOT=${IHT_END_DATE_DOT}"
+  export_list+=",LD_PRELOAD="
 
   local cmd=(sbatch --chdir="${script_dir}" --partition="${IHT_SLURM_PARTITION}")
   if [[ "${IHT_SBATCH_EXCLUSIVE:-0}" == "1" ]]; then
@@ -1046,11 +1064,10 @@ _wait_jobs() {
 # Track last WPS array job for aftercorr chain within this invocation
 _LAST_WPS_DEP=""
 
-# DEV1: shrink multi-node IB jobs to 1 node (mlx/ib0 fails on DEV1).
+# Proven WPS MPI recipe: 1 node / 32 ranks. Multi-node mlx/ofi failed on HDCAST
+# (PMPI_Init / UCX shm). Single-node jobs take the tcp/shm branch in metgrid/real.
 _iht_dev1_mpi_overrides() {
-  if [[ "${IHT_SLURM_PARTITION}" == "DEV1" ]]; then
-    echo --nodes=1 --ntasks-per-node=32
-  fi
+  echo --nodes=1 --ntasks-per-node=32
 }
 
 # Ensure LO expects $LO_DATA/grids/cawo/{grid.nc,S_COORDINATE_INFO.csv,...}
@@ -1337,9 +1354,12 @@ if [[ "${#_download_steps[@]}" -gt 0 ]]; then
       set +m
     done
     _download_fail=0
-    for pid in "${_DOWNLOAD_STEP_PIDS[@]}"; do
-      wait "${pid}" || _download_fail=1
-    done
+    if [[ "${#_DOWNLOAD_STEP_PIDS[@]}" -gt 0 ]]; then
+      for _dlpid in "${_DOWNLOAD_STEP_PIDS[@]}"; do
+        [[ -n "${_dlpid}" ]] || continue
+        wait "${_dlpid}" || _download_fail=1
+      done
+    fi
     _DOWNLOAD_STEP_PIDS=()
     if [[ "${_download_fail}" -ne 0 ]]; then
       echo "ERROR: one or more download steps failed" >&2
@@ -1356,3 +1376,4 @@ _wait_jobs
 
 _iht_print_timing_summary
 echo "[preprocess] done"
+set +u

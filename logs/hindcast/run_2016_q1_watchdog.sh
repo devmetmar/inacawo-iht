@@ -11,7 +11,7 @@ STAMP="${IHT_2016_WATCH_STAMP:-$(date -u +%Y%m%d_%H%M%S)}"
 LOG="${IHT_2016_WATCH_LOG:-${LOG_DIR}/y2016_q1_watchdog_${STAMP}.log}"
 SBATCH="${LOG_DIR}/run_2015_range_cls_align.sbatch"
 HC_START="${IHT_Q1_HC_START:-20160101}"
-HC_END="${IHT_Q1_HC_END:-20160331}"
+HC_END="${IHT_Q1_HC_END:-20161231}"
 mkdir -p "${LOG_DIR}"
 ln -sfn "${LOG}" "${LOG_DIR}/y2016_q1_watchdog_latest.log"
 exec > >(tee -a "${LOG}") 2>&1
@@ -73,16 +73,9 @@ kick_post() {
   return "${rc}"
 }
 
-submit_day() {
-  local day="$1" prior jid
-  prior=$(date -d "${day} -1 day" +%Y%m%d)
-  year_scratch_gate "$(year_days_inclusive "${day}" 20161231)" || return 1
-  jid=$(sbatch --parsable \
-    --job-name="q1d_${day}" \
-    --export=ALL,RUN_LABEL="q1d_${day}",PRIOR_DAY="${prior}",RERUN_START="${day}",RERUN_END="${day}",IHT_SKIP_FINAL_WAIT=1 \
-    "${SBATCH}") || return 1
-  echo "${jid}" >"${LOG_DIR}/DAILY_JOB_q1_${day}"
-  echo "WATCH_SUBMIT ${day} JOB=${jid} PRIOR=${prior} (no afterok)"
+submit_year_orch() {
+  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] watchdog launching y2016 orchestrator"
+  bash "${WORK_BASE}/logs/hindcast/run_2016_daily_q1.sh" || echo "WARN y2016 sbatch failed"
 }
 
 q1_done() {
@@ -111,8 +104,8 @@ while ! q1_done; do
       day=$(date -d "${day} +1 day" +%Y%m%d)
       continue
     fi
-    if [[ -n "$(live_named "q1_2016")" ]]; then
-      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] q1_2016 orchestrator live; not submitting per-day jobs"
+    if [[ -n "$(live_named "y2016")" || -n "$(live_named "q1_2016")" ]]; then
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] year orchestrator live; not submitting per-day jobs"
       break
     fi
     if [[ -n "$(live_named "q1d_${day}")" || -n "$(live_named "HDCST-FT")" ]]; then
@@ -124,11 +117,9 @@ while ! q1_done; do
       echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] blocked ${day}: prior ${prior} rst missing and no live job"
       break
     fi
-    if ! chain_ready "${day}"; then
-      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] blocked ${day}: forcing not ready"
-      break
-    fi
-    submit_day "${day}" || echo "WARN sbatch ${day} failed; will retry"
+    # Launch even if pad ocnG is missing — year orch now kicks gcawo/real itself.
+    submit_year_orch
+    break
     break
   done
   sleep 120

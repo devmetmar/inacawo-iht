@@ -56,9 +56,12 @@ do
     fi
     current_date=$(date -d "$current_date + 1 day" +%Y-%m-%d)
 done
-for pid in "${pids[@]:-}"; do
-    wait "${pid}" || fail=1
-done
+if [[ "${#pids[@]}" -gt 0 ]]; then
+    for pid in "${pids[@]}"; do
+        [[ -n "${pid}" ]] || continue
+        wait "${pid}" || fail=1
+    done
+fi
 
 if [[ "${fail}" -ne 0 ]]; then
     echo "ERROR: one or more ocnA0 forcing jobs failed" >&2
