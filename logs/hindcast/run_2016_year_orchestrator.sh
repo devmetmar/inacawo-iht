@@ -118,7 +118,7 @@ run_one_day() {
   RERUN_START="${day}" \
   RERUN_END="${day}" \
   IHT_SKIP_FINAL_WAIT=1 \
-  IHT_RANGE_STAMP="${STAMP}" \
+  IHT_RANGE_STAMP="${STAMP}_r${attempt:-0}_$(date -u +%H%M%S)" \
   IHT_RANGE_LOG="${LOG}" \
   IHT_HDCST_RETRIES="${IHT_HDCST_RETRIES:-5}" \
   bash "${SBATCH_ALIGN}"

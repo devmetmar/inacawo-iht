@@ -123,6 +123,21 @@ raise SystemExit(f"no anchor line in {p}")
 PY
 }
 
+# mv into an existing backup dir fails with "Directory not empty" on retry
+# (same IHT_RANGE_STAMP, dest already holds a previous archive).
+archive_if_nonempty() {
+  local src="$1" dest n=0
+  [[ -d "${src}" ]] || return 0
+  compgen -G "${src}/*" >/dev/null || return 0
+  dest="${src}.pre_cls_align_${STAMP}"
+  while [[ -e "${dest}" ]]; do
+    n=$((n + 1))
+    dest="${src}.pre_cls_align_${STAMP}.${n}"
+  done
+  echo "[backup] ${src} -> ${dest}"
+  mv "${src}" "${dest}"
+}
+
 kick_postprocess() {
   local start="$1"
   local end="$2" rc
@@ -257,9 +272,7 @@ if [[ -n "${REPOST_START}" && -n "${REPOST_END}" ]]; then
     his_fully_tm01 "${day}" || die "repost day ${day}: history missing full Pwave_bot"
     for prod in ocean2d ocean3d wrf2d wrf3d; do
       pdir="${FT2_POST}/${prod}/f${day}"
-      if [[ -d "${pdir}" ]] && compgen -G "${pdir}/*" > /dev/null; then
-        mv "${pdir}" "${pdir}.pre_cls_align_${STAMP}"
-      fi
+      archive_if_nonempty "${pdir}"
     done
     day=$(date -d "${day} +1 day" +%Y%m%d)
   done
@@ -357,16 +370,11 @@ banner "STAGE backup-outputs: archive pre-existing raw & post for ${RERUN_START}
 day="${RERUN_START}"
 while [[ "${day}" -le "${RERUN_END}" ]]; do
   out_dir="${FT2_OUT}/f${day}"
-  if [[ -d "${out_dir}" ]] && compgen -G "${out_dir}/*" > /dev/null; then
-    mv "${out_dir}" "${out_dir}.pre_cls_align_${STAMP}"
-  fi
+  archive_if_nonempty "${out_dir}"
   mkdir -p "${out_dir}"
 
   for prod in ocean2d ocean3d wrf2d wrf3d; do
-    pdir="${FT2_POST}/${prod}/f${day}"
-    if [[ -d "${pdir}" ]] && compgen -G "${pdir}/*" > /dev/null; then
-      mv "${pdir}" "${pdir}.pre_cls_align_${STAMP}"
-    fi
+    archive_if_nonempty "${FT2_POST}/${prod}/f${day}"
   done
   day=$(date -d "${day} +1 day" +%Y%m%d)
 done
