@@ -78,6 +78,11 @@ submit_year_orch() {
   bash "${WORK_BASE}/logs/hindcast/run_2016_daily_q1.sh" || echo "WARN y2016 sbatch failed"
 }
 
+submit_preprocess_ahead() {
+  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] watchdog launching y2016pre (forcing independent of HDCST)"
+  bash "${WORK_BASE}/logs/hindcast/run_2016_preprocess_ahead_submit.sh" || echo "WARN y2016pre sbatch failed"
+}
+
 q1_done() {
   local d="${HC_START}"
   while [[ "${d}" -le "${HC_END}" ]]; do
@@ -89,6 +94,9 @@ q1_done() {
 }
 
 while ! q1_done; do
+  if [[ -z "$(live_named "y2016pre")" ]]; then
+    submit_preprocess_ahead
+  fi
   day="${HC_START}"
   while [[ "${day}" -le "${HC_END}" ]]; do
     if rst_complete "${day}"; then

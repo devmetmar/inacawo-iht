@@ -11,7 +11,8 @@ mkdir -p "${LOG_DIR}"
 
 if squeue -u "${USER}" -n y2016 -h -o '%i' | grep -q .; then
   echo "y2016 already in queue"
-  squeue -u "${USER}" -n y2016,HDCST-FT -o '%i %P %j %T %D %R'
+  bash "${LOG_DIR}/run_2016_preprocess_ahead_submit.sh" || echo "WARN y2016pre sbatch failed"
+  squeue -u "${USER}" -n y2016,y2016pre,HDCST-FT -o '%i %P %j %T %D %R'
   exit 0
 fi
 
@@ -27,4 +28,5 @@ jid=$(sbatch --parsable \
   "${ORCH}")
 echo "${jid}" >"${LOG_DIR}/CHUNK_JOB_q1_2016"
 echo "SUBMITTED y2016 JOB=${jid} (one orchestrator through 2016 Q4)"
-squeue -u "${USER}" -o '%i %P %j %T %D %R'
+bash "${LOG_DIR}/run_2016_preprocess_ahead_submit.sh" || echo "WARN y2016pre sbatch failed"
+squeue -u "${USER}" -n y2016,y2016pre,HDCST-FT -o '%i %P %j %T %D %R'
