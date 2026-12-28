@@ -164,10 +164,14 @@ while [[ "${day}" -le "${HC_END}" ]]; do
     if rst_complete "${day}"; then
       break
     fi
-    # Forcing can vanish/fail between coupler attempts — re-ensure.
-    ensure_day_forcing "${day}"
-    ensure_day_forcing "$(date -d "${day} +1 day" +%Y%m%d)"
-    sleep 60
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] hindcast ${day} incomplete; wait chain_ready (prep may still be running)"
+    while ! chain_ready "${day}"; do
+      keep_preprocess_ahead
+      ensure_lookahead_forcing "${day}"
+      sleep "${IHT_FORCE_WAIT_SLEEP:-300}"
+    done
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] chain_ready again ${day}; cooldown before next HDCST"
+    sleep "${IHT_HDCST_RETRY_SLEEP:-300}"
   done
   if ! post_complete "${day}"; then
     kick_post "${day}"

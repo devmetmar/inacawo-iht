@@ -33,6 +33,24 @@ else
 fi
 
 WAIT_JOBS="${IHT_WAIT_JOBS:-1}"
+# Do not hammer HDCAST every 30s: prep for D+D+1 ocnG can take hours.
+RETRY_SLEEP="${IHT_HDCST_RETRY_SLEEP:-300}"
+
+_ocng_pair_ready() {
+  local d="$1" pad
+  pad=$(date -d "${d} +1 day" +%Y%m%d)
+  [[ -f "${ROMS_FORCING}/f${d}/ocnG/ocean_clm.nc" && -f "${ROMS_FORCING}/f${d}/ocnG/ocean_bry.nc" ]] \
+    && [[ -f "${ROMS_FORCING}/f${pad}/ocnG/ocean_clm.nc" && -f "${ROMS_FORCING}/f${pad}/ocnG/ocean_bry.nc" ]]
+}
+
+# Block until D and D+1 ocnG exist. Preprocess may still be running.
+_wait_ocng_pair() {
+  local d="$1"
+  while ! _ocng_pair_ready "${d}"; do
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] wait ocnG ${d}+pad before HDCST (${RETRY_SLEEP}s)"
+    sleep "${RETRY_SLEEP}"
+  done
+}
 
 # Always pick a partition (entrypoint usually already set IHT_SLURM_PARTITION).
 # Manual runs of this script alone still get HDCAST→DEV1 auto-fallback.
@@ -94,10 +112,12 @@ while [[ $(date -d "$current_date" +%s) -le $(date -d "$end_date" +%s) ]]; do
   fi
 
   # Retry the same calendar day. One MPI SIGKILL must not abort the year.
+  # Never resubmit until D+D+1 ocnG is on disk; gap is minutes, not 30s.
   retries="${IHT_HDCST_RETRIES:-5}"
   attempt=0
   day_ok=0
   while [[ "${attempt}" -lt "${retries}" ]]; do
+    _wait_ocng_pair "${folder_date}"
     attempt=$((attempt + 1))
     jobid=$(sbatch "${_SBATCH_EXTRA[@]}" slurm_run_cawo_3way_hdcst.bash | awk '{print $4}')
     [[ -n "${jobid}" ]] || { echo "ERROR: sbatch returned empty job id" >&2; sleep 30; continue; }
@@ -140,7 +160,8 @@ while [[ $(date -d "$current_date" +%s) -le $(date -d "$end_date" +%s) ]]; do
       tail -20 "$log_file" >&2 || true
     fi
     scancel "$jobid" 2>/dev/null || true
-    sleep 30
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] cooldown ${RETRY_SLEEP}s then wait ocnG before retry"
+    sleep "${RETRY_SLEEP}"
   done
   if [[ "${day_ok}" -ne 1 ]]; then
     echo "ERROR: $folder_date failed after ${retries} HDCST attempts" >&2
