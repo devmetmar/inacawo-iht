@@ -50,8 +50,8 @@ df_gate() {
   if [[ "${RUN_LABEL:-}" == *2016* ]]; then
     from="${YEAR_GATE_FROM:-${RERUN_START}}"
     rem="$(year_days_inclusive "${from}" 20161231)"
-    year_scratch_gate "${rem}"
-    return
+    year_scratch_gate "${rem}" || return 1
+    return 0
   fi
   echo "[df_gate] /scratch avail_TiB=${avail_t} min=${min_t}"
   [[ "${avail_t}" -ge "${min_t}" ]] || die "/scratch avail ${avail_t} TiB < ${min_t} TiB"
