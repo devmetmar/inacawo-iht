@@ -33,6 +33,13 @@ if [[ "${current_date}" -gt "${END_DATE}" ]]; then
   exit 0
 fi
 
+# shellcheck disable=SC1091
+source "${HOME}/inacawo-iht/preprocess/skip_valid_products.bash"
+if _iht_wps_day_done_or_real "${WPS_RUN_DIR}/era5_${current_date}" ungrib; then
+  echo "TASK_ID ${TASK_ID} skip ungrib ${current_date} (already valid)"
+  exit 0
+fi
+
 next_date=$(date -d "${current_date} +1 day" +%Y%m%d)
 echo "TASK_ID ${TASK_ID} processing ungrib ${current_date} → ${next_date}"
 

@@ -43,6 +43,14 @@ fi
 
 echo "TASK_ID $TASK_ID processing date $RUN_DATE"
 
+# shellcheck disable=SC1091
+source "${HOME}/inacawo-iht/preprocess/skip_valid_products.bash"
+ymd=$(date -d "${RUN_DATE}" +%Y%m%d)
+if _iht_roms_products_ok "${ROMS_FORCING}/f${ymd}/ocnG"; then
+    echo "TASK_ID $TASK_ID skip ocnG ${RUN_DATE} (already valid)"
+    exit 0
+fi
+
 python -u make_forcing_glorys_linear_parallel.py "$RUN_DATE"
 STATUS=$?
 

@@ -32,6 +32,13 @@ if [[ "${RUN_DATE}" -gt "${END_DATE}" ]]; then
   exit 0
 fi
 
+# shellcheck disable=SC1091
+source "${HOME}/inacawo-iht/preprocess/skip_valid_products.bash"
+if _iht_swan_products_ok "${CAWO_INPUT}/swan_bcs/era5_${RUN_DATE}"; then
+  echo "TASK_ID ${TASK_ID} skip swan ${RUN_DATE} (already valid)"
+  exit 0
+fi
+
 echo "TASK_ID ${TASK_ID} processing swan BC ${RUN_DATE}"
 # Single-day window (start == end) — days are independent
 python make_swan_bc.py "${RUN_DATE}" "${RUN_DATE}"
