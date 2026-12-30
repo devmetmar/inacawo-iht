@@ -1,4 +1,4 @@
-# Shared helpers for 2017-2025 input download/preprocess.
+# Shared helpers for 2017-2026 input download/preprocess.
 # 2016 dates and products are an exclusion zone.
 
 year_pad_end() {
@@ -15,8 +15,8 @@ year_hindcast_end() {
 
 assert_year_in_campaign() {
   local y="$1"
-  [[ "${y}" =~ ^20(1[7-9]|2[0-5])$ ]] || {
-    echo "ERROR: year ${y} outside 2017-2025 campaign" >&2
+  [[ "${y}" =~ ^20(1[7-9]|2[0-6])$ ]] || {
+    echo "ERROR: year ${y} outside 2017-2026 campaign" >&2
     return 1
   }
 }
@@ -90,6 +90,14 @@ roms_ok() {
   [[ -f "${g}/ocean_clm.nc" && -f "${g}/ocean_bry.nc" ]]
 }
 
+next_campaign_day() {
+  local day="$1"
+  local nxt
+  nxt="$(date -d "${day} +1 day" +%Y%m%d)" || return 1
+  [[ "${nxt}" =~ ^[0-9]{8}$ ]] || return 1
+  echo "${nxt}"
+}
+
 count_year_product() {
   local year="$1" kind="$2"
   local day end n=0 total=0
@@ -109,7 +117,7 @@ count_year_product() {
       roms) roms_ok "${day}" && n=$((n + 1)) ;;
       *) return 1 ;;
     esac
-    day="$(date -d "${day} +1 day" +%Y%m%d)"
+    day="$(next_campaign_day "${day}")" || return 1
   done
   echo "${n}/${total}"
 }
@@ -117,7 +125,8 @@ count_year_product() {
 year_product_complete() {
   local year="$1" kind="$2"
   local got
-  got="$(count_year_product "${year}" "${kind}")"
+  got="$(count_year_product "${year}" "${kind}")" || return 1
+  [[ "${got}" =~ ^[0-9]+/[0-9]+$ ]] || return 1
   [[ "${got}" == "${got%/*}/${got%/*}" ]]
 }
 
@@ -144,6 +153,6 @@ prune_year_wps() {
     if real_ok "${day}"; then
       prune_wps_intermediates "${day}" || true
     fi
-    day="$(date -d "${day} +1 day" +%Y%m%d)"
+    day="$(next_campaign_day "${day}")" || return 1
   done
 }
