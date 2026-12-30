@@ -168,22 +168,25 @@ pre_quarantine() {
 
 pre_kick() {
   local stage="$1" day="$2" lock_min="$3" cap="$4"
-  local lock rc
+  local lock shared rc
   if [[ "$(pre_recent_kicks "${stage}" 120)" -ge "${cap}" ]]; then
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ${stage} kick cap ${cap}; skip ${day}"
     return 0
   fi
   lock="${LOG_DIR}/KICK_PRE_${stage}_${day}"
-  if ! pre_lock_stale "${lock}" "${lock_min}"; then
+  # KICK_<stage>_<day> is the lock used by run_2016_forcing_lib.bash. Honour and
+  # write it so the hindcast orchestrator never submits the same day twice.
+  shared="${LOG_DIR}/KICK_${stage}_${day}"
+  if ! pre_lock_stale "${lock}" "${lock_min}" || ! pre_lock_stale "${shared}" "${lock_min}"; then
     return 0
   fi
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] kick ${stage} ${day} partition=${IHT_PRE_PARTITION}"
   if [[ "${IHT_PRE_DRY_RUN}" -eq 1 ]]; then
     echo "${stage} ${day}" >>"${IHT_PRE_KICK_LOG:-/dev/stdout}"
-    date -u +%Y-%m-%dT%H:%M:%SZ >"${lock}"
+    date -u +%Y-%m-%dT%H:%M:%SZ | tee "${lock}" >"${shared}"
     return 0
   fi
-  date -u +%Y-%m-%dT%H:%M:%SZ >"${lock}"
+  date -u +%Y-%m-%dT%H:%M:%SZ | tee "${lock}" >"${shared}"
   set +e
   bash "${WORK_BASE}/preprocess/run_preprocess.bash" \
     --start "${day}" --end "${day}" --exact-dates \

@@ -203,6 +203,14 @@ grep -q '20161205' "${IHT_PRE_KICK_LOG}" || fail "year fill did not plan Decembe
 grep -q '20160608' "${IHT_PRE_KICK_LOG}" || fail "year fill did not plan missing June ocnG"
 pass "year fill plans December WPS and June ocnG in the same pass"
 
+# --- locks are shared with the hindcast orchestrator ---
+[[ -f "${LOG_DIR}/KICK_roms-gcawo_20160608" ]] || fail "kick must write the shared lock"
+: >"${IHT_PRE_KICK_LOG}"
+date >"${LOG_DIR}/KICK_metgrid_20161230"
+pre_kick metgrid 20161230 40 99
+[[ ! -s "${IHT_PRE_KICK_LOG}" ]] || fail "fresh shared lock must block a second kick"
+pass "kick locks are shared with the hindcast orchestrator"
+
 # --- orchestrator wiring ---
 grep -q 'run_2016_pre_fill.bash' "${ORCH}" || fail "preprocess orchestrator must source year-fill lib"
 grep -q 'pre_fill_year' "${ORCH}" || fail "preprocess orchestrator must run year fill"
