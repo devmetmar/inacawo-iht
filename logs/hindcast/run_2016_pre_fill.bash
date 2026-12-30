@@ -170,7 +170,11 @@ pre_kick() {
   local stage="$1" day="$2" lock_min="$3" cap="$4"
   local lock shared rc
   if [[ "$(pre_recent_kicks "${stage}" 120)" -ge "${cap}" ]]; then
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ${stage} kick cap ${cap}; skip ${day}"
+    # One line per stage per pass; a full-year pass would print hundreds.
+    if [[ " ${PRE_CAP_NOTED:-} " != *" ${stage} "* ]]; then
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ${stage} kick cap ${cap}; skip ${day} and later"
+      PRE_CAP_NOTED="${PRE_CAP_NOTED:-} ${stage}"
+    fi
     return 0
   fi
   lock="${LOG_DIR}/KICK_PRE_${stage}_${day}"
@@ -251,6 +255,7 @@ pre_span_done() {
 # One independent pass over the whole year. Does not wait on HDCST.
 pre_fill_year() {
   local d="$1" end="$2"
+  PRE_CAP_NOTED=""
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] year fill ${d}..${end} (no HDCST wait)"
   while [[ "${d}" -le "${end}" ]]; do
     pre_fill_wps_day "${d}"
