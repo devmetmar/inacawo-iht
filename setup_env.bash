@@ -129,6 +129,10 @@ else
   echo "       Then: unset HINDCAST_ENV_PREFIX; source \$HOME/inacawo-iht/setup_env.bash" >&2
   return 1 2>/dev/null || exit 1
 fi
+# Callers may prepend /usr/bin while CONDA_PREFIX stays set. A later
+# `conda activate` is then a no-op and `python` becomes the system interpreter.
+export PATH="${_HINDCAST_PREFIX}/bin:${PATH}"
+hash -r 2>/dev/null || true
 # Ensure this user's LO tree wins for editable lo_tools (shared env is read-only)
 if [[ -n "${LO:-}" && -d "${LO}/lo_tools/lo_tools" ]]; then
   export LO_TOOLS_PKG="${LO}/lo_tools/lo_tools"
