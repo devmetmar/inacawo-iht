@@ -171,6 +171,20 @@ action="$(pre_plan_wps_day 20161208)"
 [[ "${action}" == "real" ]] || fail "complete metgrid + missing real want real, got ${action}"
 pass "missing real with full metgrid plans real"
 
+# --- partial metgrid is moved aside, then rebuilt ---
+# Fails if a partial window is sent to the metgrid job, which skips it forever.
+make_ungrib 20161209
+make_metgrid_hours 20161209 "2016-12-09_12:00:00" "2016-12-09_15:00:00"
+age_day 20161209
+action="$(pre_plan_wps_day 20161209)"
+[[ "${action}" == "quarantine-metgrid" ]] || fail "partial metgrid want quarantine-metgrid, got ${action}"
+pre_fill_wps_day 20161209
+compgen -G "${WPS_RUN_DIR}/era5_20161209/metgrid.incomplete_*/met_em.d01*" >/dev/null \
+  || fail "partial metgrid files were not kept aside"
+action="$(pre_plan_wps_day 20161209)"
+[[ "${action}" == "metgrid" ]] || fail "after quarantine want metgrid, got ${action}"
+pass "partial metgrid is moved aside and rebuilt"
+
 # --- year fill is not a 10-day lookahead ---
 # Production change that fails this: scanning only gap..gap+10.
 fill_days="$(pre_fill_span_days 20160101 20170101)"

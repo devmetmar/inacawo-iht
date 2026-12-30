@@ -140,6 +140,12 @@ pre_plan_wps_day() {
     return 0
   fi
   if ! pre_metgrid_ok "${day}"; then
+    # The metgrid job skips a day that has any met_em file, so a partial
+    # window must be moved aside or it is never rebuilt.
+    if compgen -G "${WPS_RUN_DIR}/era5_${day}/metgrid/met_em.d01*" >/dev/null; then
+      echo quarantine-metgrid
+      return 0
+    fi
     echo metgrid
     return 0
   fi
@@ -195,6 +201,7 @@ pre_fill_wps_day() {
   case "${action}" in
     skip|wait) return 0 ;;
     quarantine) pre_quarantine "${day}" real ;;
+    quarantine-metgrid) pre_quarantine "${day}" metgrid ;;
     ungrib) pre_kick ungrib "${day}" 40 "${IHT_PRE_UNGRIB_CAP}" ;;
     metgrid) pre_kick metgrid "${day}" 40 "${IHT_PRE_METGRID_CAP}" ;;
     real) pre_kick real "${day}" 40 "${IHT_PRE_REAL_CAP}" ;;
