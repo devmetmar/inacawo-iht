@@ -18,6 +18,10 @@ set -euo pipefail
 _PRE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _IHT_ROOT="$(cd "${_PRE_ROOT}/.." && pwd)"
 _ORIG_ARGS=("$@")
+# shellcheck disable=SC1091
+source "${_PRE_ROOT}/slurm_robust.bash"
+# shellcheck disable=SC1091
+source "${_PRE_ROOT}/skip_valid_products.bash"
 
 # ---------------------------------------------------------------------------
 # Canonical step order (dependency-safe)
@@ -295,9 +299,14 @@ _iht_scancel_jobs() {
 _iht_on_interrupt() {
   local sig="${1:-INT}"
   trap - INT TERM EXIT
-  echo "[preprocess] caught SIG${sig}; stopping children / scancel…" || true
+  echo "[preprocess] caught SIG${sig}; stopping children…" || true
   _iht_kill_children
-  _iht_scancel_jobs
+  if [[ "${IHT_KEEP_SLURM_ON_EXIT:-0}" == "1" ]]; then
+    echo "[preprocess] keeping Slurm jobs for resume" || true
+  else
+    echo "[preprocess] scancel submitted jobs" || true
+    _iht_scancel_jobs
+  fi
   echo "[preprocess] interrupted rc=130 at $(date -Is)" || true
   exit 130
 }
@@ -899,7 +908,9 @@ _sbatch() {
   export_list+=",IHT_START_DATE_DOT=${IHT_START_DATE_DOT},IHT_END_DATE_DOT=${IHT_END_DATE_DOT}"
   export_list+=",LD_PRELOAD="
 
-  local cmd=(sbatch --chdir="${script_dir}" --partition="${IHT_SLURM_PARTITION}")
+  local comment
+  comment="$(_iht_job_comment "${label}")"
+  local cmd=(sbatch --chdir="${script_dir}" --partition="${IHT_SLURM_PARTITION}" --comment="${comment}")
   if [[ "${IHT_SBATCH_EXCLUSIVE:-0}" == "1" ]]; then
     cmd+=(--exclusive)
   fi
@@ -914,9 +925,15 @@ _sbatch() {
     _LAST_SBATCH_JID="${jid}"
     return 0
   fi
-  out="$("${cmd[@]}")"
-  echo "${out}"
-  jid="$(echo "${out}" | awk '{print $NF}')"
+  if ! jid="$(_iht_sbatch_retry "${cmd[@]:1}")"; then
+    echo "ERROR: sbatch failed for ${label}" >&2
+    return 1
+  fi
+  if [[ ! "${jid}" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: sbatch returned non-numeric job id for ${label}: ${jid}" >&2
+    return 1
+  fi
+  echo "Submitted batch job ${jid}"
   _SBATCH_JOBS+=("${jid}")
   _JOB_LABELS["${jid}"]="${label}"
   _JOB_LOGS["${jid}"]="$(_sbatch_resolve_log "${script}" "${jid}" "${script_dir}")"
@@ -944,73 +961,26 @@ _wait_one_job() {
     return 0
   fi
 
-  while true; do
-    state="$(squeue -h -j "${jid}" -o '%T' 2>/dev/null | head -n1 | tr -d ' ' || true)"
-    if [[ -z "${state}" ]]; then
-      break
-    fi
-    case "${state}" in
-      PENDING)
-        reason="$(squeue -h -j "${jid}" -o '%r' 2>/dev/null | head -n1 || true)"
-        if [[ "${last_status}" != "PENDING:${reason}" ]]; then
-          echo "[preprocess] ${label} ${jid}: PENDING (${reason})"
-          last_status="PENDING:${reason}"
-        fi
-        ;;
-      RUNNING|COMPLETING|CONFIGURING|STAGE_OUT)
-        if [[ "${last_status}" != "RUNNING" ]]; then
-          echo "[preprocess] ${label} ${jid}: ${state}"
-          last_status="RUNNING"
-        fi
-        if [[ -n "${logfile}" && -z "${_TAIL_PID}" ]]; then
-          [[ -f "${logfile}" ]] || sleep 2
-          if [[ -f "${logfile}" ]]; then
-            echo "[preprocess] --- live ${logfile} ---"
-            tail -n +1 -F "${logfile}" 2>/dev/null &
-            _TAIL_PID=$!
-          fi
-        fi
-        ;;
-      FAILED|CANCELLED|TIMEOUT|NODE_FAIL|OUT_OF_MEMORY|PREEMPTED|BOOT_FAIL)
-        _iht_stop_tail
-        echo "ERROR: ${label} job ${jid} state=${state}" >&2
-        if [[ -n "${logfile}" && -f "${logfile}" ]]; then
-          echo "--- last 80 lines of ${logfile} ---"
-          tail -n 80 "${logfile}"
-        fi
-        return 1
-        ;;
-      *)
-        if [[ "${last_status}" != "${state}" ]]; then
-          echo "[preprocess] ${label} ${jid}: ${state}"
-          last_status="${state}"
-        fi
-        ;;
-    esac
-    sleep "${poll}"
-  done
-
-  _iht_stop_tail
-
-  if command -v sacct >/dev/null 2>&1; then
-    # Brief settle for accounting (array jobs may have many task lines)
-    sleep 2
-    local bad=""
-    while IFS= read -r state; do
-      state="$(echo "${state}" | tr -d ' ')"
-      [[ -z "${state}" || "${state}" == "COMPLETED" ]] && continue
-      bad="${state}"
-      break
-    done < <(sacct -n -X -j "${jid}" -o State --parsable2 2>/dev/null || true)
-    if [[ -n "${bad}" ]]; then
-      echo "ERROR: ${label} job ${jid} sacct state=${bad}" >&2
-      if [[ -n "${logfile}" && -f "${logfile}" ]]; then
-        echo "--- last 80 lines of ${logfile} ---"
-        tail -n 80 "${logfile}"
-      fi
-      return 1
+  if [[ -n "${logfile}" ]]; then
+    [[ -f "${logfile}" ]] || sleep 2
+    if [[ -f "${logfile}" ]]; then
+      echo "[preprocess] --- live ${logfile} ---"
+      tail -n +1 -F "${logfile}" 2>/dev/null &
+      _TAIL_PID=$!
     fi
   fi
+
+  if ! _iht_wait_slurm_job "${jid}" "${label}"; then
+    _iht_stop_tail
+    echo "ERROR: ${label} job ${jid} did not complete successfully" >&2
+    if [[ -n "${logfile}" && -f "${logfile}" ]]; then
+      echo "--- last 80 lines of ${logfile} ---"
+      tail -n 80 "${logfile}"
+    fi
+    return 1
+  fi
+
+  _iht_stop_tail
 
   if [[ -n "${logfile}" && -f "${logfile}" ]]; then
     echo "[preprocess] --- ${label} finished; last 40 lines ---"
@@ -1027,17 +997,121 @@ _wait_one_job() {
 
 # Submit then optionally wait (default). Relies on _sbatch setting _LAST_SBATCH_JID.
 _LAST_SBATCH_JID=""
+_iht_job_ledger() {
+  local label="$1"
+  local dir="${IHT_LOG_DIR:-${_IHT_ROOT}/logs}/slurm_jobs"
+  mkdir -p "${dir}"
+  echo "${dir}/${label}_${IHT_START_DATE}_${IHT_END_DATE}.jid"
+}
+
+_iht_clear_job_ledger() {
+  local label="$1"
+  local ledger
+  ledger="$(_iht_job_ledger "${label}")"
+  rm -f "${ledger}"
+}
+
+_iht_attach_job() {
+  local label="$1"
+  local jid="$2"
+  local script="$3"
+  local t0="$4"
+  local t1
+  echo "[preprocess] ${label} attach job=${jid}"
+  _LAST_SBATCH_JID="${jid}"
+  _SBATCH_JOBS+=("${jid}")
+  _JOB_LABELS["${jid}"]="${label}"
+  _JOB_LOGS["${jid}"]="$(_sbatch_resolve_log "${script}" "${jid}" "$(dirname "${script}")")"
+  echo "${jid}" > "$(_iht_job_ledger "${label}")"
+  if [[ "${WAIT_JOBS}" -eq 1 ]]; then
+    _wait_one_job "${jid}" || return 1
+    t1="$(date +%s)"
+    _iht_record_time "${label}" "$((t1 - t0))" "ok"
+  fi
+  return 0
+}
+
 _sbatch_step() {
   local label="$1"; shift
   local script="$1"; shift
   local extra=("$@")
-  local t0 t1
+  local t0 t1 ledger old qstat astat found frc comment empty_tries=0
   _SBATCH_STEP_LABEL="${label}"
   t0="$(date +%s)"
-  _sbatch "${script}" "${extra[@]}"
+  ledger="$(_iht_job_ledger "${label}")"
+  comment="$(_iht_job_comment "${label}")"
+
+  if [[ "${DRY_RUN}" -eq 0 ]]; then
+    # Never submit while the controller is down: a failed query is not "no job".
+    while true; do
+      if [[ -f "${ledger}" ]]; then
+        old="$(tr -d '[:space:]' < "${ledger}")"
+      else
+        old=""
+      fi
+      if [[ "${old}" =~ ^[0-9]+$ ]]; then
+        qstat="$(_iht_squeue_job_status "${old}" || true)"
+        if [[ "${qstat}" == "UNAVAILABLE" ]]; then
+          echo "[preprocess] ${label} ledger job=${old}; Slurm unavailable, keep waiting"
+          sleep "${IHT_SLURM_POLL:-15}"
+          continue
+        fi
+        if [[ "${qstat}" == "ACTIVE" ]]; then
+          _iht_attach_job "${label}" "${old}" "${script}" "${t0}" || exit 1
+          return 0
+        fi
+        astat="$(_iht_sacct_job_status "${old}" || true)"
+        if [[ "${astat}" == "UNAVAILABLE" ]]; then
+          echo "[preprocess] ${label} ledger job=${old}; sacct unavailable, keep waiting"
+          sleep "${IHT_SLURM_POLL:-15}"
+          continue
+        fi
+        if [[ "${astat}" == "ACTIVE" ]]; then
+          _iht_attach_job "${label}" "${old}" "${script}" "${t0}" || exit 1
+          return 0
+        fi
+        if [[ "${astat}" == "EMPTY" ]]; then
+          empty_tries=$((empty_tries + 1))
+          echo "[preprocess] ${label} ledger job=${old}; sacct empty, recheck (${empty_tries})"
+          if [[ "${empty_tries}" -lt "${IHT_SACCT_EMPTY_TRIES:-20}" ]]; then
+            sleep "${IHT_SLURM_POLL:-15}"
+            continue
+          fi
+        fi
+        if [[ "${astat}" == "COMPLETED" ]]; then
+          echo "[preprocess] ${label} ledger job=${old} already COMPLETED; validate products"
+          _LAST_SBATCH_JID="${old}"
+          _JOB_LABELS["${old}"]="${label}"
+          return 0
+        fi
+        echo "[preprocess] ${label} ledger job=${old} state=${qstat}/${astat}; resubmit remaining work"
+      fi
+
+      frc=0
+      found="$(_iht_find_live_job_by_comment "${comment}")" || frc=$?
+      if [[ "${frc}" -eq 2 ]]; then
+        echo "[preprocess] ${label} comment discovery unavailable; keep waiting"
+        sleep "${IHT_SLURM_POLL:-15}"
+        continue
+      fi
+      if [[ "${frc}" -eq 0 && "${found}" =~ ^[0-9]+$ ]]; then
+        _iht_attach_job "${label}" "${found}" "${script}" "${t0}" || exit 1
+        return 0
+      fi
+      break
+    done
+  fi
+
+  if ! _sbatch "${script}" "${extra[@]}"; then
+    echo "ERROR: sbatch did not set job id for ${label}" >&2
+    exit 1
+  fi
   if [[ -z "${_LAST_SBATCH_JID}" ]]; then
     echo "ERROR: sbatch did not set job id for ${label}" >&2
     exit 1
+  fi
+  if [[ "${DRY_RUN}" -eq 0 ]]; then
+    echo "${_LAST_SBATCH_JID}" > "${ledger}"
   fi
   if [[ "${WAIT_JOBS}" -eq 1 ]]; then
     _wait_one_job "${_LAST_SBATCH_JID}" || exit 1
@@ -1152,20 +1226,26 @@ _iht_validate_wps_step() {
   while read -r d; do
     case "${step}" in
       ungrib)
+        if _iht_real_products_ok "${wps}/era5_${d}/real"; then
+          continue
+        fi
         if ! compgen -G "${wps}/era5_${d}/ungrib/FILE:*" >/dev/null; then
           echo "ERROR: ungrib missing FILE:* for ${d} under ${wps}/era5_${d}/ungrib" >&2
           missing=1
         fi
         ;;
       metgrid)
+        if _iht_real_products_ok "${wps}/era5_${d}/real"; then
+          continue
+        fi
         if ! compgen -G "${wps}/era5_${d}/metgrid/met_em.d01*" >/dev/null; then
           echo "ERROR: metgrid missing met_em.d01* for ${d}" >&2
           missing=1
         fi
         ;;
       real)
-        if [[ ! -f "${wps}/era5_${d}/real/wrfinput_d01" ]]; then
-          echo "ERROR: real missing wrfinput_d01 for ${d}" >&2
+        if ! _iht_real_products_ok "${wps}/era5_${d}/real"; then
+          echo "ERROR: real missing wrfinput_d01/wrfbdy_d01/wrflowinp_d01 for ${d}" >&2
           missing=1
         fi
         ;;
@@ -1178,6 +1258,40 @@ _iht_validate_wps_step() {
   fi
   echo "[preprocess] ${step} products OK for ${IHT_START_DATE}..${IHT_END_DATE}"
   return 0
+}
+
+_iht_validate_swan_step() {
+  local d missing=0
+  [[ "${DRY_RUN}" -eq 1 ]] && return 0
+  while read -r d; do
+    if ! _iht_swan_products_ok "${CAWO_INPUT}/swan_bcs/era5_${d}"; then
+      echo "ERROR: swan products missing for ${d}" >&2
+      missing=1
+    fi
+  done < <(_iht_each_day)
+  [[ "${missing}" -eq 0 ]] || return 1
+  echo "[preprocess] swan products OK for ${IHT_START_DATE}..${IHT_END_DATE}"
+}
+
+_iht_validate_roms_step() {
+  local kind="$1"
+  local d missing=0
+  [[ "${DRY_RUN}" -eq 1 ]] && return 0
+  while read -r d; do
+    if [[ "${kind}" == "ocnA0" ]]; then
+      if [[ ! -f "${ROMS_FORCING}/f${d}/ocnA0/ocean_clm.nc" || ! -f "${ROMS_FORCING}/f${d}/ocnA0/ocean_bry.nc" ]]; then
+        echo "ERROR: ocnA0 products missing for ${d}" >&2
+        missing=1
+      fi
+    else
+      if ! _iht_roms_products_ok "${ROMS_FORCING}/f${d}/ocnG"; then
+        echo "ERROR: ocnG products missing for ${d}" >&2
+        missing=1
+      fi
+    fi
+  done < <(_iht_each_day)
+  [[ "${missing}" -eq 0 ]] || return 1
+  echo "[preprocess] ${kind} products OK for ${IHT_START_DATE}..${IHT_END_DATE}"
 }
 
 _run_step() {
@@ -1250,7 +1364,7 @@ _run_step() {
         --array="0-${_ARRAY_MAX}%16"
       _LAST_WPS_DEP="${_LAST_SBATCH_JID}"
       if [[ "${WAIT_JOBS}" -eq 1 && "${DRY_RUN}" -eq 0 ]]; then
-        _iht_validate_wps_step ungrib || exit 1
+        _iht_validate_wps_step ungrib || { _iht_clear_job_ledger ungrib; exit 1; }
       fi
       ;;
     metgrid)
@@ -1266,7 +1380,7 @@ _run_step() {
         --array="0-${_ARRAY_MAX}%4" "${dep[@]}" "${extra[@]}"
       _LAST_WPS_DEP="${_LAST_SBATCH_JID}"
       if [[ "${WAIT_JOBS}" -eq 1 && "${DRY_RUN}" -eq 0 ]]; then
-        _iht_validate_wps_step metgrid || exit 1
+        _iht_validate_wps_step metgrid || { _iht_clear_job_ledger metgrid; exit 1; }
       fi
       ;;
     real)
@@ -1281,7 +1395,7 @@ _run_step() {
         --array="0-${_ARRAY_MAX}%2" "${dep[@]}" "${extra[@]}"
       _LAST_WPS_DEP="${_LAST_SBATCH_JID}"
       if [[ "${WAIT_JOBS}" -eq 1 && "${DRY_RUN}" -eq 0 ]]; then
-        _iht_validate_wps_step real || exit 1
+        _iht_validate_wps_step real || { _iht_clear_job_ledger real; exit 1; }
       fi
       ;;
     swan)
@@ -1289,6 +1403,9 @@ _run_step() {
       mkdir -p "${_PRE_ROOT}/get_swan_bry/log"
       _sbatch_step "swan" "${_PRE_ROOT}/get_swan_bry/slurm_make_swan_bc.bash" \
         --array="0-${_ARRAY_MAX}%8"
+      if [[ "${WAIT_JOBS}" -eq 1 && "${DRY_RUN}" -eq 0 ]]; then
+        _iht_validate_swan_step || { _iht_clear_job_ledger swan; exit 1; }
+      fi
       ;;
     roms-a0)
       mkdir -p "${_PRE_ROOT}/get_roms_icbc/log"
@@ -1304,6 +1421,9 @@ _run_step() {
         _iht_set_dates "${START}" "${END}"
       else
         _sbatch_step "roms-a0" "${_PRE_ROOT}/get_roms_icbc/slurm_run_ocnA0_par.bash"
+      fi
+      if [[ "${WAIT_JOBS}" -eq 1 && "${DRY_RUN}" -eq 0 ]]; then
+        _iht_validate_roms_step ocnA0 || { _iht_clear_job_ledger roms-a0; _iht_clear_job_ledger roms-a0-day1; _iht_clear_job_ledger roms-a0-cont; exit 1; }
       fi
       ;;
     roms-gcawo)
@@ -1323,6 +1443,9 @@ _run_step() {
         _sbatch_step "roms-gcawo" \
           "${_PRE_ROOT}/get_roms_icbc/slurm_run_ocnGcawo_par.bash" \
           --array="0-${_ARRAY_MAX}%8"
+      fi
+      if [[ "${WAIT_JOBS}" -eq 1 && "${DRY_RUN}" -eq 0 ]]; then
+        _iht_validate_roms_step ocnG || { _iht_clear_job_ledger roms-gcawo; _iht_clear_job_ledger roms-gcawo-day1; _iht_clear_job_ledger roms-gcawo-cont; exit 1; }
       fi
       ;;
     *)
