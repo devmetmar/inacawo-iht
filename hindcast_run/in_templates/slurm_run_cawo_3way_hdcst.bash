@@ -171,96 +171,171 @@ export KMP_AFFINITY=verbose
 # Disable Slurm CPU binding
 export SLURM_CPU_BIND=NONE
 
-# NP follows allocation; hostfile like restgen production launch.
-_NP="${SLURM_NTASKS:-$(( ${SLURM_JOB_NUM_NODES:-88} * ${SLURM_NTASKS_PER_NODE:-96} ))}"
-_PPN="${SLURM_NTASKS_PER_NODE:-96}"
-echo "[hindcast-mpi] mpiexec np=${_NP} ppn=${_PPN} nodes=${SLURM_JOB_NUM_NODES:-?}"
-nodeset -e $SLURM_NODELIST | tr ' ' '\n' > ./hostfile.${SLURM_JOBID}
+# ---------------------------------------------------------------------------
+# Rank placement. Rank counts, order and tiling never change (they come from
+# coupling_cawo.in); only the node and core of each rank does.
+#   spread  every node carries a share of ROMS, SWAN and WRF (default)
+#   packed  96 ranks per node in rank order (IHT_LAYOUT=packed)
+# ---------------------------------------------------------------------------
+_layout="${IHT_LAYOUT:-spread}"
+case "${_layout}" in spread|packed) ;; *) echo "ERROR: unknown IHT_LAYOUT=${_layout} (use spread|packed)" >&2; exit 2 ;; esac
+_nn() { awk -F= -v k="$1" '$1 ~ "^[ \t]*"k"[ \t]*$" {print $2+0; exit}' ./coupling_cawo.in; }
+_n_ocn="$(_nn NnodesOCN)"; _n_wav="$(_nn NnodesWAV)"; _n_atm="$(_nn NnodesATM)"
+_NP=$(( _n_ocn + _n_wav + _n_atm ))
+_hosts=./hostfile.${SLURM_JOBID}
+nodeset -e $SLURM_NODELIST | tr ' ' '\n' > "${_hosts}"
+_nhost="$(wc -l < "${_hosts}")"
+_PPN=96
+# First rank on each 3-core L3 group, then the remaining two cores.
+_l3_pins="$(seq -s, 0 3 93),$(for c in $(seq 0 3 93); do printf '%d,%d,' $((c+1)) $((c+2)); done)"
+_l3_pins="${_l3_pins%,}"
+_place=(-ppn "${_PPN}" -hostfile "${_hosts}")
+if [[ "${_layout}" != packed ]]; then
+  awk -v O="${_n_ocn}" -v W="${_n_wav}" -v A="${_n_atm}" '
+    function share(t,n,i) { return int(t/n) + (i < t%n ? 1 : 0) }
+    { h[NR-1]=$1 }
+    END {
+      n=NR
+      for(i=0;i<n;i++){o[i]=share(O,n,i); w[i]=share(W,n,i); free+=96-o[i]-w[i]}
+      if (free<A) exit 3
+      for(i=0;i<n;i++){a[i]=96-o[i]-w[i]}
+      for(i=n-1;free>A;i=(i+n-1)%n){a[i]--; free--}
+      for(i=0;i<n;i++) if(o[i]) print h[i]":"o[i]
+      for(i=0;i<n;i++) if(w[i]) print h[i]":"w[i]
+      for(i=0;i<n;i++) if(a[i]) print h[i]":"a[i]
+    }' "${_hosts}" > "./machinefile.${SLURM_JOBID}" \
+    || { echo "ERROR: layout ${_layout} does not fit ${_nhost} nodes" >&2; exit 2; }
+  [[ "$(awk -F: '{s+=$2} END{print s}' "./machinefile.${SLURM_JOBID}")" -eq "${_NP}" ]] \
+    || { echo "ERROR: machinefile rank total is not ${_NP}" >&2; exit 2; }
+  export I_MPI_PIN_PROCESSOR_LIST="${_l3_pins}"
+  _place=(-machinefile "./machinefile.${SLURM_JOBID}")
+fi
+echo "[hindcast-mpi] layout=${_layout} np=${_NP} nodes=${_nhost} (OCN=${_n_ocn} WAV=${_n_wav} ATM=${_n_atm})"
 
-# Slurm stdout for this job (where ROMS/TOMS: DONE appears).
-_log="${SLURM_JOB_STDOUT:-${SLURM_SUBMIT_DIR:-.}/log_run_${SLURM_JOBID}.out}"
-# After ocean DONE, allow WRF/coupler a short grace window before force-stop.
-# MPI often hangs in finalize / stdout flush after success (seen on DEV1 88×96).
-_grace_after_roms="${IHT_MODEL_DONE_GRACE_SEC:-180}"
-_poll_sec="${IHT_MODEL_DONE_POLL_SEC:-15}"
-_wrf_wait_sec="${IHT_MODEL_WRF_WAIT_SEC:-600}"
+# ---------------------------------------------------------------------------
+# Final products of this day
+# ---------------------------------------------------------------------------
+_nl() { awk -F= -v k="$1" '$1 ~ "^[ \t]*"k"[ \t]*$" {gsub(/[ \t,"\047]/,"",$2); print $2; exit}' ./namelist.input; }
+_end="$(_nl end_year)-$(_nl end_month)-$(_nl end_day)_$(_nl end_hour):00:00"
+_end_prev="$(date -u -d "${_end/_/ } UTC -1 hour" +%Y-%m-%d_%H:%M:%S)"
+_n_wrfrst=$(( $(_nl nproc_x) * $(_nl nproc_y) ))
+_roms_rst="$(awk '$1=="RSTNAME" && $2=="==" {print $3; exit}' roms.in)"
+_out_dir="$(dirname "${_roms_rst}")"
+_swan_rst="$(sed -n "s/^RESTART '\([^']*\)'.*/\1/p" swan.in | head -1)"
+if [[ -z "${_roms_rst}" || -z "${_swan_rst}" || "${_n_wrfrst}" -le 0 ]]; then
+  echo "ERROR: cannot read the expected products from the input files" >&2
+  exit 2
+fi
+_t_launch=$(date +%s)
+_new() { [[ -s "$1" && "$(stat -c %Y "$1")" -ge "${_t_launch}" ]]; }
+_quiet() { [[ $(( $(date +%s) - $(stat -c %Y "$1") )) -ge 10 ]]; }
+_size() { stat -c %s "$1" 2>/dev/null || echo 0; }
+# The few large files, checked while the model is still up: ROMS restart and the
+# last wrfout, wrfhtr and wrfplev. WRF reports success before its I/O servers
+# finish wrfout. Prints what is not complete yet.
+_large_missing() {
+  local f p
+  _new "${_roms_rst}" && _quiet "${_roms_rst}" || echo "ROMS restart"
+  for f in wrfhtr wrfplev; do
+    p="${_out_dir}/${f}_d01_${_end_prev}"; f="${_out_dir}/${f}_d01_${_end}"
+    _new "${f}" && _quiet "${f}" && [[ "$(_size "${f}")" -eq "$(_size "${p}")" ]] || echo "$(basename "${f}")"
+  done
+  f="wrfout_d01_${_end}"
+  p="$(find . -maxdepth 1 -name 'wrfout_d01_*' -newermt "@${_t_launch}" -printf '%s\n' | sort -n | tail -1)"
+  _new "${f}" && _quiet "${f}" && [[ "$(_size "${f}")" -eq "${p:-0}" ]] || echo "${f}"
+}
+# The thousands of restart tiles, counted only after the model processes are
+# gone (the same search took minutes while they were alive). $1 = time of the
+# stop: a tile written within 10 s before it may have been cut off.
+_tiles_missing() {
+  local kind pat want n last
+  for kind in wrfrst SWAN; do
+    if [[ "${kind}" == wrfrst ]]; then pat="wrfrst_d01_${_end}_*"; want="${_n_wrfrst}"
+    else pat="${_swan_rst}-*"; want="${_n_wav}"; fi
+    read -r n last < <(find . -maxdepth 1 -name "${pat}" -size +0 -newermt "@${_t_launch}" -printf '%T@\n' \
+      | awk '{n++; if ($1>m) m=$1} END {printf "%d %d\n", n, m}')
+    [[ "${n}" -eq "${want}" ]] || echo "${kind} restart ${n}/${want}"
+    [[ "${last}" -le $(( $1 - 10 )) ]] || echo "${kind} restart still being written at the stop"
+  done
+}
+
+# One stdout and one stderr file per node. Sending ~1.7 M lines a day through
+# mpiexec into this log delayed the completion message by up to 20 minutes.
+# The restart count keeps a requeued job from reading the previous attempt's logs.
+_mlog="model_logs_${SLURM_JOBID}_${SLURM_RESTART_COUNT:-0}"
+mkdir -p "${_mlog}"
+_seen() { tail -q -c 262144 "${_mlog}"/*.out "${_mlog}"/*.err 2>/dev/null | grep -aqF "$1"; }
+_wait_sec="${IHT_MODEL_WRF_WAIT_SEC:-600}"
+_grace="${IHT_MODEL_DONE_GRACE_SEC:-10}"
+_poll="${IHT_MODEL_DONE_POLL_SEC:-5}"
 
 _iht_kill_mpi_tree() {
-  local pid="$1"
-  [[ -n "${pid}" ]] || return 0
-  if kill -0 "${pid}" 2>/dev/null; then
-    echo "[hindcast-mpi] terminating mpiexec pid=${pid} (model finished or hung after DONE)"
-    kill -TERM "${pid}" 2>/dev/null || true
-    local _i
-    for _i in 1 2 3 4 5 6 7 8 9 10; do
-      kill -0 "${pid}" 2>/dev/null || return 0
-      sleep 1
-    done
-    kill -KILL "${pid}" 2>/dev/null || true
-    # Hydra/srun children sometimes detach from the parent pid
-    pkill -KILL -P "${pid}" 2>/dev/null || true
-  fi
+  local pid="$1" _i
+  kill -0 "${pid}" 2>/dev/null || return 0
+  echo "[hindcast-mpi] terminating mpiexec pid=${pid}"
+  kill -TERM "${pid}" 2>/dev/null || true
+  for _i in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "${pid}" 2>/dev/null || return 0
+    sleep 1
+  done
+  pkill -KILL -P "${pid}" 2>/dev/null || true
+  kill -KILL "${pid}" 2>/dev/null || true
 }
 
 set +e
 set +x
-mpiexec.hydra -bootstrap slurm -np "${_NP}" -ppn "${_PPN}" \
-  -hostfile ./hostfile.${SLURM_JOBID} ./coawstM ./coupling_cawo.in &
+"${IHT_MPIEXEC:-mpiexec.hydra}" -bootstrap slurm -np "${_NP}" "${_place[@]}" \
+  -outfile-pattern "${_mlog}/%h.out" -errfile-pattern "${_mlog}/%h.err" \
+  ./coawstM ./coupling_cawo.in &
 _mpi_pid=$!
-echo "[hindcast-mpi] mpiexec started pid=${_mpi_pid}; watchdog log=${_log}"
+echo "[hindcast-mpi] mpiexec pid=${_mpi_pid}; model output in $(pwd)/${_mlog}/"
 
-_forced_done=0
-_roms_seen=0
-_wrf_seen=0
-_t0=$(date +%s)
-while kill -0 "${_mpi_pid}" 2>/dev/null; do
-  if [[ -f "${_log}" ]]; then
-    if [[ "${_roms_seen}" -eq 0 ]] && grep -m1 -q 'ROMS/TOMS: DONE' "${_log}" 2>/dev/null; then
-      _roms_seen=1
-      _roms_t=$(date +%s)
-      echo "[hindcast-mpi] detected ROMS/TOMS: DONE at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    fi
-    if [[ "${_roms_seen}" -eq 1 && "${_wrf_seen}" -eq 0 ]] \
-      && grep -m1 -q 'wrf: SUCCESS COMPLETE WRF' "${_log}" 2>/dev/null; then
-      _wrf_seen=1
-      _wrf_t=$(date +%s)
-      echo "[hindcast-mpi] detected wrf: SUCCESS COMPLETE WRF"
-    fi
+_roms_t=0; _wrf=0; _ready=0
+while :; do
+  _alive=1; kill -0 "${_mpi_pid}" 2>/dev/null || _alive=0
+  if [[ "${_roms_t}" -eq 0 ]] && _seen 'ROMS/TOMS: DONE'; then
+    _roms_t=$(date +%s); echo "[hindcast-mpi] ocean finished $(date -u +%FT%TZ)"
   fi
-  if [[ "${_roms_seen}" -eq 1 ]]; then
-    _now=$(date +%s)
-    _since_roms=$((_now - _roms_t))
-    # Both markers: brief grace then stop (avoid MPI finalize / stdout hang).
-    if [[ "${_wrf_seen}" -eq 1 ]]; then
-      _since_wrf=$((_now - _wrf_t))
-      if [[ "${_since_wrf}" -ge "${_grace_after_roms}" ]]; then
-        echo "[hindcast-mpi] model success (ROMS+WRF); force-stopping MPI after ${_grace_after_roms}s grace"
-        _iht_kill_mpi_tree "${_mpi_pid}"
-        _forced_done=1
-        break
-      fi
-    elif [[ "${_since_roms}" -ge "${_wrf_wait_sec}" ]]; then
-      echo "[hindcast-mpi] ROMS DONE but WRF SUCCESS not seen within ${_wrf_wait_sec}s; force-stopping MPI"
-      _iht_kill_mpi_tree "${_mpi_pid}"
-      _forced_done=1
-      break
-    fi
+  if [[ "${_wrf}" -eq 0 ]] && _seen 'wrf: SUCCESS COMPLETE WRF'; then
+    _wrf=1; echo "[hindcast-mpi] atmosphere finished $(date -u +%FT%TZ)"
   fi
-  sleep "${_poll_sec}"
+  if [[ "${_roms_t}" -gt 0 && "${_wrf}" -eq 1 ]]; then
+    [[ -z "$(_large_missing)" ]] && { _ready=1; break; }
+  fi
+  if [[ "${_alive}" -eq 0 ]]; then
+    # A file finished seconds ago is not "quiet" yet, so look once more.
+    [[ "${_roms_t}" -gt 0 && "${_wrf}" -eq 1 ]] && { sleep 11; [[ -z "$(_large_missing)" ]] && _ready=1; }
+    break
+  fi
+  if [[ "${_roms_t}" -gt 0 && $(( $(date +%s) - _roms_t )) -ge "${_wait_sec}" ]]; then
+    if [[ -z "$(_large_missing)" ]]; then
+      echo "[hindcast-mpi] large final files present, WRF closing message never seen"
+      _ready=1
+    else
+      echo "[hindcast-mpi] not complete ${_wait_sec}s after the ocean finished"
+    fi
+    break
+  fi
+  sleep "${_poll}"
 done
 
-wait "${_mpi_pid}"
-_rc=$?
-set -e
-if [[ "${_forced_done}" -eq 1 ]]; then
-  echo "[hindcast-mpi] watchdog ended job after model completion (mpiexec wait rc=${_rc} → treating as success)"
-  _rc=0
-elif [[ "${_rc}" -ne 0 ]]; then
-  echo "[hindcast-mpi] mpiexec exited rc=${_rc} (no forced DONE stop)"
+_t_stop=$(date +%s)
+[[ "${_ready}" -eq 1 ]] && sleep "${_grace}" && _t_stop=$(date +%s)
+_iht_kill_mpi_tree "${_mpi_pid}"
+wait "${_mpi_pid}"; _rc=$?
+_miss="$(_large_missing; _tiles_missing "${_t_stop}")"
+echo "[hindcast-mpi] restart tiles counted $(date -u +%FT%TZ)"
+if [[ "${_ready}" -eq 1 && -z "${_miss}" ]]; then
+  # submit_days.bash looks for this text and cancels the job when it sees it.
+  echo "[hindcast-mpi] ROMS/TOMS: DONE, all final files verified $(date -u +%FT%TZ)"
+  date
+  exit 0
 fi
-unset _NP _PPN _mpi_pid _forced_done _roms_seen _wrf_seen _log _grace_after_roms _poll_sec _wrf_wait_sec
-unset -f _iht_kill_mpi_tree 2>/dev/null || true
-
+[[ "${_rc}" -eq 0 ]] && _rc=1
+echo "[hindcast-mpi] FAILED rc=${_rc}; missing: ${_miss//$'\n'/, }"
+for _f in $(ls -t "${_mlog}"/*.err "${_mlog}"/*.out 2>/dev/null | head -4); do
+  echo "--- ${_f}"; tail -n 15 "${_f}"
+done | sed 's/ROMS\/TOMS: DONE/ROMS-TOMS finished/'
+grep -alE 'SIGSEGV|forrtl|BAD TERMINATION|Blowing-up' "${_mlog}"/* 2>/dev/null | head -5
 date
-
 exit "${_rc}"
